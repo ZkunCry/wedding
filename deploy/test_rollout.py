@@ -1,6 +1,5 @@
 import io
 from pathlib import Path
-import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch, call
@@ -14,46 +13,28 @@ class DeploymentTests(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
 
-    def test_only_successful_main_from_original_repo(self):
-        repo = {"id": deploy.REPO_ID}
-        run = dict(repository=repo, head_repository=repo, event="push", head_branch="main",
-                   status="completed", conclusion="success", id=3, run_attempt=2,
-                   head_sha="a"*40, path=".github/workflows/ci.yml")
-        self.assertEqual(deploy.select_run([run]), ("a"*40, "wedding-3-2"))
-        for change in (dict(event="pull_request"), dict(head_branch="dev"),
-                       dict(head_repository={"id": 123}), dict(status="in_progress"),
-                       dict(conclusion="failure"), dict(path="other.yml")):
-            self.assertIsNone(deploy.select_run([run | change]))
-        self.assertIsNone(deploy.select_run([run | dict(conclusion="failure"), run]))
-
-    def archive(self, extra=None):
-        path = self.root / "build.tar.gz"
-        with tarfile.open(path, "w:gz") as out:
-            for name in ("wedding", "dist/index.html", "dist/assets/index-DKz.js"):
-                out.addfile(tarfile.TarInfo(name))
-            if extra:
-                out.addfile(extra)
-        return path
-
-    def test_image_contains_only_new_files(self):
-        image = self.root / "image.tar"
-        deploy.rootfs(self.archive(), image)
-        with tarfile.open(image) as result:
-            self.assertEqual(result.getnames(), ["app/wedding", "app/dist/index.html", "app/dist/assets/index-DKz.js"])
-            self.assertEqual(result.getmember("app/wedding").mode, 0o555)
-        link = tarfile.TarInfo("dist/link")
-        link.type = tarfile.SYMTYPE
-        for extra in [link, tarfile.TarInfo("dist/../.data/file"), tarfile.TarInfo(".env"), tarfile.TarInfo("wedding")]:
+    def test_restricted_request(self):
+        sha = "a"*40
+        digest = "sha256:" + "b"*64
+        token = "ghs_" + "t"*32
+        payload = [sha, digest, "ZkunCry", token]
+        self.assertEqual(deploy.read_request(io.StringIO("\n".join(payload)+"\n")), tuple(payload))
+        for index, value in [(0, "main"), (1, "latest"), (1, digest+";id"),
+                             (2, "--help"), (2, "user\nname"), (3, "")]:
+            data = payload.copy()
+            data[index] = value
             with self.assertRaises(ValueError):
-                deploy.rootfs(self.archive(extra), image)
+                deploy.read_request(io.StringIO("\n".join(data)+"\n"))
 
-    def test_wrong_digest_aborts(self):
-        release = dict(target_commitish="sha", tag_name="test", draft=False,
-                       assets=[dict(name=deploy.ARCHIVE, size=1, digest="sha256:invalid")])
-        with patch.object(deploy, "metadata", return_value=release), patch.object(deploy, "urlopen", return_value=io.BytesIO(b"x")):
+    def test_wrong_revision_aborts_before_activation(self):
+        with patch.object(deploy, "run", side_effect=["", "", '[{"Config":{"Labels":{}}}]']) as run, \
+                patch.object(deploy.tempfile, "TemporaryDirectory", return_value=tempfile.TemporaryDirectory(dir=self.root)), \
+                patch.object(deploy.subprocess, "run"):
             with self.assertRaises(ValueError):
-                deploy.fetch("test", "sha", self.root / "download")
-        self.assertFalse((self.root / "download").exists())
+                deploy.pull("a"*40, "sha256:"+"b"*64, "ZkunCry", "secret")
+            self.assertEqual(run.call_count, 3)
+            self.assertNotIn("secret", str(run.call_args_list[0].args))
+            self.assertEqual(run.call_args_list[0].kwargs["input"], b"secret")
 
     def test_failed_activation_restores_image(self):
         with patch.object(deploy, "STATE", self.root), patch.object(deploy, "snapshot") as backup, \
@@ -62,6 +43,6 @@ class DeploymentTests(unittest.TestCase):
                 deploy.rollout("test")
             backup.assert_called_once()
             docker.assert_called_once_with("docker", "tag", deploy.CURRENT, deploy.PREVIOUS)
-            self.assertEqual(activate.call_args_list, [call(deploy.CANDIDATE), call(deploy.PREVIOUS)])
+            self.assertEqual(activate.call_args_list, [call(deploy.CANDIDATE, "test"), call(deploy.PREVIOUS)])
         self.assertEqual((self.root / "failed").read_text(), "test")
         self.assertFalse((self.root / "active").exists())

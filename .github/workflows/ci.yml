@@ -12,7 +12,10 @@ permissions:
 
 concurrency:
   group: wedding-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/zkuncry/wedding
 
 jobs:
   checks:
@@ -45,13 +48,17 @@ jobs:
           docker compose config --quiet
           python3 -m unittest discover -s deploy -p 'test_*.py'
           printf '\n<!-- revision %s -->\n' "$GITHUB_SHA" >> dist/index.html
-          tar -czf wedding-linux-amd64.tar.gz wedding dist
+          docker build --platform linux/amd64 \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$IMAGE:$GITHUB_SHA" .
+          docker save "$IMAGE:$GITHUB_SHA" | gzip > "$RUNNER_TEMP/image.tar.gz"
       - if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: wedding-${{ github.run_id }}
           overwrite: true
-          path: wedding-linux-amd64.tar.gz
+          path: ${{ runner.temp }}/image.tar.gz
+          compression-level: 0
           if-no-files-found: error
           retention-days: 1
 
@@ -59,19 +66,54 @@ jobs:
     needs: checks
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'ZkunCry/wedding'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
     permissions:
-      contents: write
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: wedding-${{ github.run_id }}
-      - name: Publish tested build
+      - name: Push image to GHCR
+        id: push
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
         run: |
-          tag="wedding-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          gh release create "$tag" wedding-linux-amd64.tar.gz \
-            --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "Wedding ${GITHUB_SHA:0:12}" --notes "Build $GITHUB_SHA"
+          set -euo pipefail
+          docker load -i image.tar.gz
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$GITHUB_SHA" | tee push.log
+          digest=$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' push.log | tail -1)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      packages: read
+    steps:
+      - name: Deploy exact image and check site and Telegram
+        shell: bash
+        env:
+          DEPLOY_KEY: ${{ secrets.WEDDING_DEPLOY_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          set -euo pipefail
+          umask 077
+          sshdir=$(mktemp -d)
+          trap 'rm -f "$sshdir/key" "$sshdir/known_hosts"; rmdir "$sshdir"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" | tr -d '\r' > "$sshdir/key"
+          unset DEPLOY_KEY
+          echo '87.242.117.21 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG5fF6bqfqGA15qbnOtVYTE/Djy8t1icLnipYa2mVbw/' > "$sshdir/known_hosts"
+          printf '%s\n' "$GITHUB_SHA" "$DIGEST" "$GITHUB_ACTOR" "$GH_TOKEN" |
+            ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 \
+              -o ServerAliveInterval=20 -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile="$sshdir/known_hosts" -i "$sshdir/key" wedding-ci@87.242.117.21
+          curl --retry 3 -fsS --max-time 15 "https://nastasia-evgeny-wedding.site/?revision=$GITHUB_SHA" | grep -F "revision $GITHUB_SHA"
+          curl --retry 3 -fsS --max-time 15 https://nastasia-evgeny-wedding.site/api/telegram | jq -e '.username=="WedEugNastBot"'
