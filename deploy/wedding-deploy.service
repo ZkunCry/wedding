@@ -1,0 +1,17 @@
+[Unit]
+Description=Deploy a successful wedding main build
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/wedding
+ExecStart=/usr/bin/python3 -I /opt/wedding/deploy/rollout.py
+TimeoutStartSec=10min
+UMask=0077
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/wedding-deploy
+Environment=HOME=/var/lib/wedding-deploy
+NoNewPrivileges=yes

@@ -66,6 +66,7 @@ func main() {
 		}
 		client := telegram.New(token)
 		go func() {
+			retry := 2 * time.Second
 			for ctx.Err() == nil {
 				name, err := client.Username(ctx)
 				if err == nil {
@@ -83,7 +84,8 @@ func main() {
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(time.Minute):
+				case <-time.After(retry):
+					retry = min(retry*2, time.Minute)
 				}
 			}
 		}()

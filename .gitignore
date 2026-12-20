@@ -5,3 +5,6 @@ dist/
 /wedding-server
 /wedding-server.exe
 /wedding.exe
+/wedding
+/wedding-linux-amd64.tar.gz
+__pycache__/

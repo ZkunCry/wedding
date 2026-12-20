@@ -1,0 +1,77 @@
+name: Wedding CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wedding-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Test and build React
+        run: |
+          npm ci
+          npm test
+          npm run build
+      - name: Verify and build Go
+        run: |
+          go mod verify
+          go vet ./...
+          go test -count=1 ./...
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath -ldflags="-s -w" -o wedding .
+      - name: Check deployment and package application
+        run: |
+          docker compose config --quiet
+          python3 -m unittest discover -s deploy -p 'test_*.py'
+          printf '\n<!-- revision %s -->\n' "$GITHUB_SHA" >> dist/index.html
+          tar -czf wedding-linux-amd64.tar.gz wedding dist
+      - if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: wedding-${{ github.run_id }}
+          overwrite: true
+          path: wedding-linux-amd64.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: checks
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'ZkunCry/wedding'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: wedding-${{ github.run_id }}
+      - name: Publish tested build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="wedding-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh release create "$tag" wedding-linux-amd64.tar.gz \
+            --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Wedding ${GITHUB_SHA:0:12}" --notes "Build $GITHUB_SHA"
