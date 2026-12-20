@@ -1,0 +1,7 @@
+[Unit]
+Description=Check wedding domain DNS until the certificates are issued
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=15min
+[Install]
+WantedBy=timers.target

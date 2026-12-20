@@ -1,0 +1,101 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: Ministry;
+  src: url('/MinistryScript.ttf');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Montserrat;
+  src: url('/Montserrat.ttf');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Symbols;
+  src: url('/Symbols.otf');
+  font-display: swap;
+}
+
+@theme {
+  --font-script: Ministry, cursive;
+  --font-sans: Montserrat, sans-serif;
+  --color-wine: #6b1f3a;
+  --color-ink: #1c1c1c;
+  --color-copy: #5a5a5a;
+}
+
+@layer base {
+  main {
+    background: white url('/thread.webp') center / 100% auto repeat-y;
+    text-shadow: 0 0 3px white, 0 0 3px white, 0 0 3px white;
+    @apply overflow-x-clip text-center text-copy;
+  }
+
+  dialog, .action {
+    text-shadow: none;
+  }
+
+  main > * {
+    @apply flex flex-col items-center gap-6 px-6 py-[32.5px] sm:gap-10 sm:px-[20%];
+  }
+
+  h2 {
+    @apply font-script text-[40.5px]/[43.2px] text-ink sm:text-[48.6px]/[54px];
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-wine);
+    outline-offset: 4px;
+  }
+
+  html:has(dialog[open]) {
+    overflow: hidden;
+  }
+}
+
+.action {
+  @apply flex h-12 items-center justify-center rounded-2xl bg-wine px-4 text-[15px] font-medium text-white transition hover:opacity-90 active:scale-[.99];
+}
+
+.guest-link {
+  @apply flex min-h-15 items-center gap-4 text-left font-semibold hover:opacity-70;
+}
+
+.guest-link span {
+  @apply underline underline-offset-8;
+}
+
+.guest-link::before {
+  content: "c";
+  font: 600 60px/1 Symbols;
+}
+
+.event-time {
+  @apply flex items-center justify-center gap-3 px-2 text-[34.5px]/[36.8px] font-medium text-wine tabular-nums sm:gap-4;
+}
+
+.event-time::before,
+.event-time::after {
+  content: "";
+  @apply h-px w-16 max-w-[22%] bg-wine/35 sm:w-20;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .reveal {
+    animation: fade 700ms ease-in-out, grow 1700ms ease-out;
+  }
+}
+
+@keyframes fade {
+  from { opacity: 0; }
+}
+
+@keyframes grow {
+  from { transform: scale(.75); }
+}

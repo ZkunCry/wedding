@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env*
+.data/
+/wedding-server
+/wedding-server.exe
+/wedding.exe

@@ -1,0 +1,181 @@
+import { useEffect, useId, useRef, useState } from 'react'
+import { attendanceOptions, yesNoOptions, drinkOptions, noAlcohol } from './choices'
+import { calendarFile } from './wedding'
+
+const calendarUrl = 'data:text/calendar;charset=utf-8,' + encodeURIComponent(calendarFile)
+
+function Choices({ name, label, options, multiple = false, onChange }) {
+  return (
+    <fieldset onChange={onChange}>
+      <legend className="mb-1 font-semibold">{label}</legend>
+      {options.map(option => (
+        <label key={option} className="flex min-h-[30px] cursor-pointer items-center gap-2.5 text-[15px]">
+          <input type={multiple ? 'checkbox' : 'radio'} className="size-[18px] accent-wine"
+            name={name} value={option} required={!multiple} />
+          {option}
+        </label>
+      ))}
+    </fieldset>
+  )
+}
+
+function selectDrink({ target, currentTarget }) {
+  if (!target.checked) return
+  for (const input of currentTarget.elements) {
+    if (input !== target && (target.value === noAlcohol || input.value === noAlcohol)) {
+      input.checked = false
+    }
+  }
+}
+
+function Allergies() {
+  const [hasAllergies, setHasAllergies] = useState(false)
+
+  return (
+    <>
+      <Choices name="hasAllergies" label="Есть ли у вас пищевая аллергия или непереносимость продуктов?"
+        options={yesNoOptions} onChange={event => setHasAllergies(event.target.value === 'Да')} />
+      {hasAllergies && (
+        <label className="block font-semibold">
+          Какие продукты нужно исключить?
+          <input required name="allergies" maxLength={1000} pattern=".*\S.*" placeholder="Например, орехи или молоко"
+            className="mt-2 block h-11 w-full rounded-lg border border-gray-300 px-3 font-normal" />
+        </label>
+      )}
+    </>
+  )
+}
+
+function GuestForm({ guest, bot }) {
+  const dialog = useRef(null)
+  const titleId = useId()
+  const [attending, setAttending] = useState(false)
+  const [telegramStart, setTelegramStart] = useState('')
+  const [status, setStatus] = useState('idle')
+
+  async function submit(event) {
+    event.preventDefault()
+    const fields = new FormData(event.currentTarget)
+    const name = fields.get('name').trim()
+    if (!name || status === 'saving') return
+    setStatus('saving')
+    try {
+      const response = await fetch('/api/rsvp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name,
+          attendance: fields.get('attendance'),
+          transfer: fields.get('transfer'),
+          drinks: fields.getAll('drinks'),
+          allergies: fields.get('allergies')?.trim() ?? fields.get('hasAllergies'),
+          wishes: fields.get('wishes')?.trim() ?? '',
+        }),
+      })
+      if (response.status !== 201) throw new Error()
+      const { saved, telegramStart } = await response.json()
+      if (!saved) throw new Error()
+      setTelegramStart(telegramStart)
+      setStatus('saved')
+    } catch {
+      setStatus('error')
+    }
+  }
+
+  return (
+    <>
+      <button type="button" className="guest-link wrap-anywhere" onClick={() => dialog.current.showModal()}>
+        <span>{guest ? `Опрос для гостя: ${guest}` : 'Заполнить анкету гостя'}</span>
+      </button>
+      <dialog ref={dialog} aria-labelledby={titleId}
+        className="fixed inset-0 mx-auto mt-auto max-h-[92dvh] w-full max-w-[500px] overscroll-contain rounded-t-[28px] bg-white p-5 text-left font-[Arial,sans-serif] text-black shadow-xl backdrop:bg-black/35 sm:my-auto sm:rounded-[28px]">
+        <div className="mx-auto -mt-2 mb-5 h-1 w-9 rounded-full bg-gray-200 sm:hidden" />
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <h3 id={titleId} className="text-[22px] font-semibold wrap-anywhere">
+            Анкета гостя{guest && `: ${guest}`}
+          </h3>
+          <button type="button" aria-label="Закрыть" onClick={() => dialog.current.close()}
+            className="grid size-9 shrink-0 place-items-center rounded-full text-2xl text-gray-500 shadow-lg">×</button>
+        </div>
+        {status === 'saved' ? (
+          <div className="space-y-5">
+            <p role="status">Спасибо! Мы получили ваш ответ.</p>
+            {attending && bot && telegramStart && (
+              <>
+                <p>Чтобы подтвердить визит за месяц до свадьбы и получить напоминание за сутки, откройте бота и нажмите «Запустить». Ссылка личная и действует 24 часа.</p>
+                <a className="action" href={`${bot}?start=${telegramStart}`} target="_blank" rel="noreferrer">Напомнить в Telegram</a>
+              </>
+            )}
+            {attending && <a className="action" download="wedding.ics" href={calendarUrl}>Добавить в календарь</a>}
+            <button type="button" className="underline underline-offset-4" onClick={() => {
+              setAttending(false)
+              setStatus('idle')
+            }}>
+              Заполнить ещё одну анкету
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={submit} className="space-y-4">
+            <label className="block font-semibold">
+              Имя и фамилия
+              <input required name="name" autoComplete="name" maxLength={100} pattern=".*\S.*" defaultValue={guest}
+                className="mt-2 block h-11 w-full rounded-lg border border-gray-300 px-3 font-normal" />
+            </label>
+            <Choices name="attendance" label="Придёте ли вы на праздник?" options={attendanceOptions}
+              onChange={event => setAttending(event.target.value === attendanceOptions[0])} />
+            {attending && (
+              <>
+                <Choices name="transfer" label="Понадобится ли вам трансфер?" options={yesNoOptions} />
+                <Choices name="drinks" label="Ваши предпочтения по напиткам" options={drinkOptions} multiple
+                  onChange={selectDrink} />
+                <Allergies />
+                <label className="block font-semibold">
+                  Есть ли у вас дополнительные пожелания?
+                  <textarea name="wishes" rows={2} maxLength={1000}
+                    className="mt-2 block w-full rounded-lg border border-gray-300 p-2 font-normal" />
+                </label>
+              </>
+            )}
+            {status === 'error' && <p role="alert" className="text-wine">Не удалось сохранить ответ. Попробуйте ещё раз.</p>}
+            <button disabled={status === 'saving'} className="action mt-6 w-full font-sans disabled:opacity-60">
+              {status === 'saving' ? 'Сохраняем…' : 'Сохранить'}
+            </button>
+          </form>
+        )}
+      </dialog>
+    </>
+  )
+}
+
+export function GuestSurvey({ guests }) {
+  const [bot, setBot] = useState('')
+
+  useEffect(() => {
+    fetch('/api/telegram')
+      .then(response => response.ok ? response.json() : null)
+      .then(data => {
+        if (data?.username && /^[a-z0-9_]+$/i.test(data.username)) setBot(`https://t.me/${data.username}`)
+      })
+      .catch(() => setBot(''))
+  }, [])
+
+  return (
+    <section>
+      <h2>Для нас важно знать</h2>
+      <div className="flex w-full flex-col items-center gap-6">
+        <p>Пожалуйста, ответьте на несколько вопросов, чтобы подтвердить своё присутствие. Ваш ответ очень поможет нам в подготовке к свадьбе.</p>
+        <div className="flex max-w-full flex-col">
+          {guests.length ? guests.map((guest, i) => <GuestForm key={i} guest={guest} bot={bot} />) : <GuestForm bot={bot} />}
+          {bot && (
+            <a className="guest-link" href={`${bot}?start=rsvp`} target="_blank" rel="noreferrer">
+              <span>Заполнить в Telegram</span>
+            </a>
+          )}
+          <a className="guest-link" href={calendarUrl} download="wedding.ics">
+            <span>Добавить в календарь</span>
+          </a>
+        </div>
+      </div>
+    </section>
+  )
+}

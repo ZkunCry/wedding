@@ -1,0 +1,47 @@
+name: wedding
+services:
+  wedding:
+    build: .
+    image: wedding:local
+    restart: unless-stopped
+    init: true
+    user: "18427:18427"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    pids_limit: 96
+    mem_limit: 192m
+    environment:
+      LISTEN_ADDR: "0.0.0.0:8080"
+      TELEGRAM_BOT_TOKEN_FILE: /run/secrets/telegram
+      HTTPS_PROXY: socks5h://127.0.0.1:1080
+    ports:
+      - "127.0.0.1:18427:8080"
+    volumes:
+      - /var/lib/wedding:/app/.data
+      - /etc/wedding/telegram:/run/secrets/telegram:ro
+      - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+    logging:
+      driver: local
+      options:
+        max-size: "2m"
+        max-file: "3"
+  proxy:
+    build:
+      context: .
+      dockerfile: deploy/Proxy.Dockerfile
+    image: wedding-proxy:local
+    network_mode: service:wedding
+    restart: unless-stopped
+    user: "18428:18428"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    mem_limit: 96m
+    pids_limit: 64
+    volumes:
+      - /etc/wedding/proxy.json:/run/secrets/proxy.json:ro
+    logging:
+      driver: none

@@ -1,0 +1,9 @@
+[Unit]
+Description=Renew wedding IP and domain certificates
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker run --rm -v /etc/wedding/acme:/etc/letsencrypt -v /var/www/wedding-acme:/var/www/wedding-acme certbot/certbot@sha256:c23159d30afdd9c97960578aa4654f5901de6cae394958f894074dedd55e599d renew --quiet
+ExecStartPost=/usr/sbin/nginx -t
+ExecStartPost=/usr/bin/systemctl reload nginx
