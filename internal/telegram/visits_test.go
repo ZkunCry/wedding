@@ -39,14 +39,14 @@ func TestVisitButtonsAndAlerts(t *testing.T) {
 	}
 	transfer, allergy := "Да", "Орехи"
 	reply := domain.Reply{Name: "Ирина", Attendance: domain.Attending, Transfer: &transfer, Drinks: []string{"Водка", "Вино"}, Allergies: &allergy, Wishes: "Без сахара"}
-	token, err := db.Save(reply)
+	links, err := db.Save(reply)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if msg, err := bot.Handle(7, 101, "/start claim_"+token, now); err != nil || !strings.Contains(msg.Text, "привязана") {
+	if msg, err := bot.Handle(7, 101, "/start claim_"+links.Telegram, now); err != nil || !strings.Contains(msg.Text, "привязана") {
 		t.Fatal(msg, err)
 	}
-	if msg, err := bot.Handle(8, 102, "/start claim_"+token, now); err != nil || !strings.Contains(msg.Text, "недействительна") {
+	if msg, err := bot.Handle(8, 102, "/start claim_"+links.Telegram, now); err != nil || !strings.Contains(msg.Text, "недействительна") {
 		t.Fatal(msg, err)
 	}
 	if msg, err := bot.Handle(8, 103, "/my", now); err != nil || strings.Contains(msg.Text, "Ирина") {
@@ -186,7 +186,7 @@ func TestStatsAndOwnership(t *testing.T) {
 	}
 	transfer, no := "Нет", "Нет"
 	r := domain.Reply{Name: "Елена", Attendance: domain.Attending, Transfer: &transfer, Drinks: []string{domain.Sober}, Allergies: &no}
-	token, err := db.Save(r)
+	links, err := db.Save(r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestStatsAndOwnership(t *testing.T) {
 	if !ok {
 		t.Fatal("missing claim link")
 	}
-	if !strings.Contains(ask(8, "/start claim_"+token), "недействительна") {
+	if !strings.Contains(ask(8, "/start claim_"+links.Telegram), "недействительна") {
 		t.Fatal("old token accepted")
 	}
 	if !strings.Contains(ask(8, "/start "+claim), "привязана") {

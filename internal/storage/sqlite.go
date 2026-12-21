@@ -45,19 +45,22 @@ func (s *Store) Close() error { return s.db.Close() }
 const insertReply = `INSERT INTO replies(received,chat_id,update_id,answers)
  VALUES (?,nullif(?,0),nullif(?,0),?) ON CONFLICT(update_id) DO NOTHING`
 
-func (s *Store) Save(r domain.Reply) (string, error) {
+func (s *Store) Save(r domain.Reply) (usecase.ReplyLinks, error) {
 	data, err := json.Marshal(r)
 	if err != nil {
-		return "", err
+		return usecase.ReplyLinks{}, err
 	}
 	now := time.Now().UTC()
-	var token string
-	var digest []byte
+	var links usecase.ReplyLinks
+	var digest, declineHash []byte
 	if r.Attendance == domain.Attending {
-		token, digest = replyToken()
+		links.Telegram, digest = replyToken()
 	}
-	_, err = s.db.Exec("INSERT INTO replies(received,answers,link_hash,link_expires) VALUES(?,?,?,?)", now.Format(time.RFC3339Nano), string(data), digest, now.Add(linkTTL).Unix())
-	return token, err
+	if r.Attendance != domain.Declined {
+		links.Decline, declineHash = replyToken()
+	}
+	_, err = s.db.Exec("INSERT INTO replies(received,answers,link_hash,link_expires,decline_hash) VALUES(?,?,?,?,?)", now.Format(time.RFC3339Nano), string(data), digest, now.Add(linkTTL).Unix(), declineHash)
+	return links, err
 }
 
 func (s *Store) LatestReply(chatID int64) (*domain.Reply, error) {
@@ -110,7 +113,7 @@ func (s *Store) SaveChat(id int64, c usecase.Chat, reply *domain.Reply, editFiel
 		if editField != "" {
 			err = updateReply(tx, id, reply.Attendance, string(data), editField)
 		} else {
-			_, err = tx.Exec(insertReply, time.Now().UTC().Format(time.RFC3339Nano), id, c.UpdateID, string(data))
+			err = submitReply(tx, id, c.UpdateID, reply.Attendance, string(data))
 		}
 		if err != nil {
 			return err
@@ -122,6 +125,39 @@ func (s *Store) SaveChat(id int64, c usecase.Chat, reply *domain.Reply, editFiel
 	return tx.Commit()
 }
 
+func submitReply(tx *sql.Tx, id, updateID int64, attendance, answers string) error {
+	var withdrawing bool
+	if attendance == domain.Declined {
+		err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM current_replies WHERE chat_id=?
+ AND answers->>'attendance'!=? AND decision!='no')`, id, domain.Declined).Scan(&withdrawing)
+		if err != nil {
+			return err
+		}
+	}
+	res, err := tx.Exec(insertReply, time.Now().UTC().Format(time.RFC3339Nano), id, updateID, answers)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	if attendance != domain.Declined {
+		_, err = tx.Exec("DELETE FROM visit_alerts WHERE reply_id IN (SELECT id FROM replies WHERE chat_id=?)", id)
+		return err
+	}
+	if !withdrawing {
+		return nil
+	}
+	number, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec("UPDATE replies SET decision='no' WHERE id=?", number); err != nil {
+		return err
+	}
+	return queueRefusal(tx, number)
+}
+
 func updateReply(tx *sql.Tx, chatID int64, attendance, answers, field string) error {
 	var replyID int64
 	var previous, decision string
@@ -129,7 +165,7 @@ func updateReply(tx *sql.Tx, chatID int64, attendance, answers, field string) er
 		return err
 	}
 	reset := previous != attendance || field == "joining" && decision == "no"
-	if previous == domain.Attending && decision != "no" && attendance == domain.Declined {
+	if previous != domain.Declined && decision != "no" && attendance == domain.Declined {
 		if err := queueRefusal(tx, replyID); err != nil {
 			return err
 		}

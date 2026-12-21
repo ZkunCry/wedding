@@ -257,7 +257,7 @@ function Invitation() {
       <GuestSurvey guests={guests} />
       <footer className="gap-7 pb-14 sm:gap-9 sm:pb-20">
         <img
-          src="/couple.jpg"
+          src="/couple.webp"
           alt="Настасья и Евгений держатся за руки под деревом"
           width="854"
           height="1280"

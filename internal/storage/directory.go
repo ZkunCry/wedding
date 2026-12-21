@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"time"
 
 	"wedding/internal/domain"
@@ -118,6 +119,37 @@ func (s *Store) List(offset, limit int) ([]usecase.Summary, int, error) {
 
 func (s *Store) ReplyByID(id int64) (*domain.Reply, error) {
 	return readReply(s.db.QueryRow("SELECT answers,decision,chat_id IS NOT NULL FROM replies WHERE id=?", id))
+}
+
+// DeleteReply returns the chat to evict only when its active reply was removed.
+func (s *Store) DeleteReply(adminID, replyID int64, expected *domain.Reply) (bool, int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, 0, err
+	}
+	defer tx.Rollback()
+	current, err := readReply(tx.QueryRow(`SELECT answers,decision,chat_id IS NOT NULL FROM replies WHERE id=?
+ AND EXISTS(SELECT 1 FROM staff WHERE chat_id=? AND role='admin')`, replyID, adminID))
+	if err != nil || current == nil || !reflect.DeepEqual(current, expected) {
+		return false, 0, err
+	}
+	var chatID int64
+	if err = tx.QueryRow("SELECT coalesce((SELECT chat_id FROM current_replies WHERE id=?),0)", replyID).Scan(&chatID); err != nil {
+		return false, 0, err
+	}
+	if chatID != 0 {
+		// Earlier versions remain visible to staff but cannot become active again.
+		if _, err = tx.Exec("UPDATE replies SET archived=1 WHERE chat_id=? AND id<?", chatID, replyID); err != nil {
+			return false, 0, err
+		}
+		if _, err = tx.Exec("DELETE FROM chats WHERE chat_id=?", chatID); err != nil {
+			return false, 0, err
+		}
+	}
+	if _, err = tx.Exec("DELETE FROM replies WHERE id=?", replyID); err != nil {
+		return false, 0, err
+	}
+	return true, chatID, tx.Commit()
 }
 
 func readReply(row *sql.Row) (*domain.Reply, error) {

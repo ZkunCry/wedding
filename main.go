@@ -37,7 +37,18 @@ func main() {
 			log.Fatal(err)
 		}
 	}
-	reg := usecase.Registration{Replies: db}
+	var e struct {
+		Date, Zone, VenueName, Venue, Address, Map string
+		Schedule                                   [][2]string
+	}
+	if err = json.Unmarshal(eventJSON, &e); err != nil || len(e.Schedule) == 0 {
+		log.Fatal("invalid event.json")
+	}
+	start, err := time.Parse(time.RFC3339, e.Date+"T"+e.Schedule[0][0]+":00"+e.Zone)
+	if err != nil {
+		log.Fatal(err)
+	}
+	reg := usecase.Registration{Replies: db, Start: start}
 	var username atomic.Value
 	username.Store("")
 	token := strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN"))
@@ -49,17 +60,6 @@ func main() {
 		token = strings.TrimSpace(string(data))
 	}
 	if token != "" {
-		var e struct {
-			Date, Zone, VenueName, Venue, Address, Map string
-			Schedule                                   [][2]string
-		}
-		if err = json.Unmarshal(eventJSON, &e); err != nil || len(e.Schedule) == 0 {
-			log.Fatal("invalid event.json")
-		}
-		start, err := time.Parse(time.RFC3339, e.Date+"T"+e.Schedule[0][0]+":00"+e.Zone)
-		if err != nil {
-			log.Fatal(err)
-		}
 		info := "Свадьба Настасьи и Евгения · " + start.Format("02.01.2006") + "\n" + e.VenueName + ", " + e.Venue + "\n" + e.Address + "\n" + e.Map + "\n\nВремя Сургута"
 		for _, item := range e.Schedule {
 			info += "\n" + item[0] + " — " + item[1]

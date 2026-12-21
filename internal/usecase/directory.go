@@ -28,6 +28,7 @@ type Directory interface {
 	Revoke(int64) error
 	List(offset, limit int) ([]Summary, int, error)
 	ReplyByID(int64) (*domain.Reply, error)
+	DeleteReply(adminID, replyID int64, expected *domain.Reply) (bool, int64, error)
 }
 
 func attendanceLabel(answer, decision string) string {
@@ -68,6 +69,9 @@ func showReply(r *domain.Reply) string {
 
 func (b *Bot) command(id int64, text string, now time.Time) (Message, bool, error) {
 	switch text {
+	case "/decline":
+		m, err := b.askDecline(id, now)
+		return m, true, err
 	case "/my", "Моя анкета", "/start my":
 		m, err := b.personal(id, now)
 		return m, true, err
@@ -107,7 +111,7 @@ func (b *Bot) command(id int64, text string, now time.Time) (Message, bool, erro
 		if text != "/start" {
 			return Message{}, false, nil
 		}
-	case "/menu", "/help", "/admin", "/guests", "/guest", "/invite", "/organizers", "/remove", "/revoke", "/stats", "/link":
+	case "/menu", "/help", "/admin", "/guests", "/guest", "/invite", "/organizers", "/remove", "/revoke", "/stats", "/link", "/delete":
 	default:
 		return Message{}, false, nil
 	}
@@ -136,14 +140,23 @@ func (b *Bot) command(id int64, text string, now time.Time) (Message, bool, erro
 	case "/guests":
 		m, err := b.guestPage(pageNumber(arg))
 		return m, true, err
-	case "/guest":
+	case "/guest", "/delete":
+		if cmd == "/delete" && role != "admin" {
+			return screen("Удалять анкеты может только администратор."), true, nil
+		}
 		num, page, _ := strings.Cut(arg, "_")
 		number, _ := strconv.ParseInt(num, 10, 64)
 		r, err := b.store.ReplyByID(number)
+		if cmd == "/delete" && r != nil {
+			return b.askDelete(id, number, pageNumber(page), r, now), true, nil
+		}
 		m := Message{Text: fmt.Sprintf("Анкета №%d\n\n%s", number, showReply(r))}
 		if r != nil && !r.Linked && r.Attendance == domain.Attending && role == "admin" {
 			m.Text += "\n\nАнкета пока не привязана к Telegram. Создайте личную ссылку и передайте её гостю. Новая ссылка отменит предыдущую."
 			m.row(Button{"Создать ссылку для гостя", fmt.Sprintf("/link_%d", number)})
+		}
+		if r != nil && role == "admin" {
+			m.row(Button{"Удалить анкету", fmt.Sprintf("/delete_%d_%d", number, pageNumber(page))})
 		}
 		m.row(Button{"К списку", fmt.Sprintf("/guests_%d", pageNumber(page))}, home)
 		return m, true, err

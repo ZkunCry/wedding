@@ -5,15 +5,96 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"wedding/internal/domain"
+	"wedding/internal/storage"
 	"wedding/internal/usecase"
 	"wedding/internal/web"
 )
 
 type replies []domain.Reply
 
-func (r *replies) Save(v domain.Reply) (string, error) { *r = append(*r, v); return "example", nil }
+func TestWebsiteDecline(t *testing.T) {
+	db, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err = db.SetAdmin(1); err != nil {
+		t.Fatal(err)
+	}
+	reg := usecase.Registration{Replies: db, Start: time.Now().Add(time.Hour)}
+	app := web.New(reg, "")
+	post := func(body string, status int) string {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/api/rsvp", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		res, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != status {
+			t.Fatal(res.StatusCode, status)
+		}
+		if status != 201 {
+			return ""
+		}
+		var result struct{ DeclineToken, TelegramStart string }
+		if err = json.NewDecoder(res.Body).Decode(&result); err != nil || result.DeclineToken == "" || result.TelegramStart != "" {
+			t.Fatal("missing web-only link", err)
+		}
+		return result.DeclineToken
+	}
+	data := `{"name":"Ирина","attendance":"Да, приду","transfer":"Нет","drinks":["Вино"],"allergies":"Орехи","wishes":""}`
+	token := post(data, 201)
+	body := `{"declineToken":"` + token + `"}`
+	post(`{"declineToken":"invalid"}`, 410)
+	if ok, err := reg.Decline(token, reg.Start); err != nil || ok {
+		t.Fatal("late cancellation", err)
+	}
+	claim, err := db.ReplyLink(1, time.Now())
+	if err != nil || claim == "" {
+		t.Fatal(err)
+	}
+	post(body, 200)
+	post(body, 410)
+	if r, err := db.ReplyByID(1); err != nil || r.Name != "Ирина" || !r.Valid() || r.Confirmation != "no" || r.Attendance != domain.Declined {
+		t.Fatal(r, err)
+	}
+	if ok, err := db.Claim(7, claim, time.Now(), usecase.Chat{}); err != nil || ok {
+		t.Fatal("link still active", err)
+	}
+	if alerts, err := db.PendingAlerts(); err != nil || len(alerts) != 1 {
+		t.Fatal(err, alerts)
+	}
+	r, err := db.ReplyByID(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, _, err := db.DeleteReply(1, 1, r); err != nil || !ok {
+		t.Fatal(err)
+	}
+	if alerts, err := db.PendingAlerts(); err != nil || len(alerts) != 0 {
+		t.Fatal(err, alerts)
+	}
+	token = post(data, 201)
+	claim, err = db.ReplyLink(2, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.Claim(7, claim, time.Now(), usecase.Chat{}); err != nil || !ok {
+		t.Fatal(err)
+	}
+	post(`{"declineToken":"`+token+`"}`, 410)
+}
+
+func (r *replies) Save(v domain.Reply) (usecase.ReplyLinks, error) {
+	*r = append(*r, v)
+	return usecase.ReplyLinks{Telegram: "example"}, nil
+}
+func (r *replies) DeclineWeb(string) (bool, error) { return false, nil }
 
 func TestPrivacy(t *testing.T) {
 	var saved replies

@@ -21,6 +21,7 @@ func (c *Client) menuCommands(ctx context.Context) error {
 	for _, cmd := range []command{
 		{"menu", "Главное меню"},
 		{"my", "Посмотреть свою анкету"},
+		{"decline", "Сообщить, что не смогу прийти"},
 		{"rsvp", "Заполнить анкету заново"},
 		{"settings", "Управление напоминаниями"},
 		{"info", "Программа свадьбы и адрес"},

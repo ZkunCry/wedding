@@ -45,12 +45,12 @@ func (b *Bot) menu(id int64, role string, help bool, now time.Time) Message {
 		}
 	}
 	if help {
-		m.Text += "\n\nОткройте «Моя анкета» и нажмите «Изменить ответ», чтобы обновить одно поле.\n\nВ «Напоминаниях» можно включить или отключить сообщения. Для подтверждения визита привяжите анкету с сайта по личной ссылке или заполните её в боте."
+		m.Text += "\n\nОткройте «Моя анкета» и нажмите «Изменить ответ», чтобы обновить одно поле. Если планы изменились, нажмите «Не смогу прийти» или отправьте /decline. Это можно сделать до начала свадьбы, даже после подтверждения визита.\n\nВ «Напоминаниях» можно включить или отключить сообщения. Для подтверждения визита привяжите анкету с сайта по личной ссылке или заполните её в боте."
 		if role == "admin" || role == "organizer" {
 			m.Text += "\n\nВ разделе «Все анкеты» нажмите на имя гостя. В статистике учитывается последняя анкета каждого чата и каждая непривязанная анкета."
 		}
 		if role == "admin" {
-			m.Text += "\n\nВ карточке гостя без привязки можно создать личную ссылку. Для выдачи доступа к анкетам нажмите «Пригласить». Отозвать доступ можно в разделе «Организаторы»."
+			m.Text += "\n\nВ карточке гостя без привязки можно создать личную ссылку. Для удаления ошибочной записи нажмите «Удалить анкету» и подтвердите выбор. Для выдачи доступа к анкетам нажмите «Пригласить». Отозвать доступ можно в разделе «Организаторы»."
 		}
 		m.Text += "\n\nВернуться в меню в любой момент — /menu."
 	} else {
@@ -117,6 +117,9 @@ func (b *Bot) personal(id int64, now time.Time) (Message, error) {
 	if now.Before(b.start) {
 		if r != nil && !hasDraft(b.chats[id]) {
 			m.row(Button{"Изменить ответ", "/edit"})
+		}
+		if canDecline(r) {
+			m.row(Button{"Не смогу прийти", "/decline"})
 		}
 		if c := b.chats[id]; hasDraft(c) {
 			m.row(Button{"Продолжить заполнение", "/continue"})
@@ -211,9 +214,12 @@ func previous(c *Chat) {
 	}
 }
 
-var navigation = regexp.MustCompile(`^/(menu|help|my|edit(_[a-z]+)?|settings|mute|remind|info|rsvp|continue|guests(_[0-9]+)?|guest_[0-9]+(_[0-9]+)?|stats|organizers|invite|remove_[0-9]+|revoke_[0-9]+|link_[0-9]+)$`)
+var navigation = regexp.MustCompile(`^/(menu|help|my|decline|edit(_[a-z]+)?|settings|mute|remind|info|rsvp|continue|guests(_[0-9]+)?|(guest|delete)_[0-9]+(_[0-9]+)?|stats|organizers|invite|remove_[0-9]+|revoke_[0-9]+|link_[0-9]+)$`)
 
 func (b *Bot) Click(id, updateID int64, action string, now time.Time) (Message, error) {
+	if strings.HasPrefix(action, "confirm:") {
+		return b.applyConfirmation(id, updateID, action, now)
+	}
 	if b.inviting == id {
 		b.inviting = 0
 	}

@@ -187,7 +187,7 @@ func TestEditSavedAnswers(t *testing.T) {
 	now := time.Now()
 	start := now.AddDate(0, 3, 0)
 	data := domain.Reply{Name: "Анна", Attendance: domain.Attending, Transfer: new("Да"), Drinks: []string{domain.Sober}, Allergies: new("Нет"), Wishes: "Овощи"}
-	token, err := db.Save(data)
+	links, err := db.Save(data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestEditSavedAnswers(t *testing.T) {
 		}
 	}
 	tap := func(label string) { t.Helper(); send(findButton(t, m, label)) }
-	m, err = bot.Handle(9, 100, "/start claim_"+token, now)
+	m, err = bot.Handle(9, 100, "/start claim_"+links.Telegram, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func TestMenuTelegram(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if edits != 1 || acks != 2 || updates != 1 || len(commands) != 7 || commands[0].Name != "start" {
+	if edits != 1 || acks != 2 || updates != 1 || len(commands) != 8 || commands[0].Name != "start" {
 		t.Fatal(edits, acks, updates, commands)
 	}
 }

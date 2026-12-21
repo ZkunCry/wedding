@@ -40,13 +40,31 @@ func NewWithBot(reg usecase.Registration, username func() string) *fiber.App {
 		}
 		var input struct {
 			domain.Reply
-			Wishes *string `json:"wishes"`
+			Wishes       *string `json:"wishes"`
+			DeclineToken *string `json:"declineToken"`
 		}
-		if json.Unmarshal(c.Body(), &input) != nil || input.Wishes == nil {
+		c.Set("Cache-Control", "no-store")
+		if json.Unmarshal(c.Body(), &input) != nil {
+			return fiber.ErrBadRequest
+		}
+		if input.DeclineToken != nil {
+			if input.Wishes != nil || input.Name != "" || input.Attendance != "" {
+				return fiber.ErrBadRequest
+			}
+			changed, err := reg.Decline(*input.DeclineToken, time.Now())
+			if err != nil {
+				return fiber.ErrInternalServerError
+			}
+			if !changed {
+				return fiber.ErrGone
+			}
+			return c.JSON(fiber.Map{"declined": true})
+		}
+		if input.Wishes == nil {
 			return fiber.ErrBadRequest
 		}
 		input.Reply.Wishes = *input.Wishes
-		token, err := reg.Submit(input.Reply)
+		links, err := reg.Submit(input.Reply)
 		if err != nil {
 			if errors.Is(err, usecase.ErrInvalid) {
 				return fiber.ErrBadRequest
@@ -54,10 +72,12 @@ func NewWithBot(reg usecase.Registration, username func() string) *fiber.App {
 			return fiber.ErrInternalServerError
 		}
 		result := fiber.Map{"saved": true}
-		if username() != "" && token != "" {
-			result["telegramStart"] = "claim_" + token
+		if username() != "" && links.Telegram != "" {
+			result["telegramStart"] = "claim_" + links.Telegram
 		}
-		c.Set("Cache-Control", "no-store")
+		if links.Decline != "" && time.Now().Before(reg.Start) {
+			result["declineToken"] = links.Decline
+		}
 		return c.Status(201).JSON(result)
 	})
 	app.Use(static.New("dist"))

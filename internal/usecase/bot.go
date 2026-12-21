@@ -53,6 +53,7 @@ type Bot struct {
 	start    time.Time
 	info     string
 	inviting int64
+	pending  map[int64]confirmation
 }
 
 func NewBot(store Conversations, start time.Time, info, username string) (*Bot, error) {
@@ -60,7 +61,7 @@ func NewBot(store Conversations, start time.Time, info, username string) (*Bot, 
 	if err != nil {
 		return nil, err
 	}
-	return &Bot{store: store, chats: chats, start: start, info: info, username: username}, nil
+	return &Bot{store: store, chats: chats, start: start, info: info, username: username, pending: make(map[int64]confirmation)}, nil
 }
 
 func (b *Bot) save(id int64, c Chat, reply *domain.Reply, editField string) error {
@@ -73,6 +74,7 @@ func (b *Bot) save(id int64, c Chat, reply *domain.Reply, editField string) erro
 
 // Handle runs serially with Remind. Telegram can redeliver the last unconfirmed update.
 func (b *Bot) Handle(id, updateID int64, text string, now time.Time) (Message, error) {
+	delete(b.pending, id)
 	text = strings.TrimSpace(text)
 	c := b.chats[id]
 	if c.UpdateID == updateID && c.Last.Text != "" {

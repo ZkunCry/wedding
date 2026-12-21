@@ -13,6 +13,73 @@ import (
 	"wedding/internal/usecase"
 )
 
+func TestDeleteDoesNotReviveEarlierReplies(t *testing.T) {
+	dir := t.TempDir()
+	db, err := storage.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { db.Close() }()
+	if err = db.SetAdmin(1); err != nil {
+		t.Fatal(err)
+	}
+	active := domain.Reply{Name: "Гость", Attendance: domain.Attending, Transfer: new("Нет"), Drinks: []string{"Вино"}}
+	declined := domain.Reply{Name: "Гость", Attendance: domain.Declined, Drinks: []string{}}
+	older, err := db.Save(active)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, form := range []domain.Reply{active, active, declined} {
+		if err = db.SaveChat(7, usecase.Chat{UpdateID: int64(i + 1), Subscribed: i != 2}, &form, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if alerts, err := db.PendingAlerts(); err != nil || len(alerts) != 1 || alerts[0].ReplyID != 4 {
+		t.Fatal(alerts, err)
+	}
+	remove := func(number, wantChat int64) {
+		t.Helper()
+		expected, err := db.ReplyByID(number)
+		if err != nil || expected == nil {
+			t.Fatal(number, err)
+		}
+		if ok, chat, err := db.DeleteReply(1, number, expected); err != nil || !ok || chat != wantChat {
+			t.Fatal(number, chat, err)
+		}
+	}
+	remove(2, 0)
+	if r, err := db.LatestReply(7); err != nil || r == nil || r.Confirmation != "no" {
+		t.Fatal(r, err)
+	}
+	remove(4, 7)
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	next, err := storage.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db = next
+	if alerts, err := db.PendingAlerts(); err != nil || len(alerts) != 0 {
+		t.Fatal(alerts, err)
+	}
+	if rows, err := db.CurrentGuests(); err != nil || len(rows) != 1 || rows[0].ID != 1 {
+		t.Fatal(rows, err)
+	}
+	if r, err := db.LatestReply(7); err != nil || r != nil {
+		t.Fatal("resurrected previous reply", r, err)
+	}
+	if r, err := db.ReplyByID(3); err != nil || r == nil {
+		t.Fatal("removed unrelated reply", err)
+	}
+	if ok, err := db.Claim(7, older.Telegram, time.Now(), usecase.Chat{Subscribed: true}); err != nil || !ok {
+		t.Fatal(err)
+	}
+	if r, err := db.LatestReply(7); err != nil || r == nil || r.Name != "Гость" {
+		t.Fatal("could not link again", err)
+	}
+}
+
 func TestMigration(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, content string) {

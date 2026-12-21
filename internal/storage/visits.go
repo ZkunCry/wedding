@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"wedding/internal/domain"
@@ -40,9 +41,9 @@ func (s *Store) Claim(id int64, token string, now time.Time, c usecase.Chat) (bo
 	}
 	defer tx.Rollback()
 	digest := sha256.Sum256([]byte(token))
-	res, err := tx.Exec(`UPDATE replies SET chat_id=?,link_hash=NULL,link_expires=NULL
+	res, err := tx.Exec(`UPDATE replies SET chat_id=?,link_hash=NULL,link_expires=NULL,decline_hash=NULL
  WHERE link_hash=? AND link_expires>? AND chat_id IS NULL
- AND NOT EXISTS(SELECT 1 FROM replies WHERE chat_id=?)`, id, digest[:], now.Unix(), id)
+ AND NOT EXISTS(SELECT 1 FROM current_replies WHERE chat_id=?)`, id, digest[:], now.Unix(), id)
 	if err != nil {
 		return false, err
 	}
@@ -120,6 +121,30 @@ func (s *Store) Confirm(chatID, replyID int64, decision string) (bool, error) {
 func queueRefusal(tx *sql.Tx, replyID int64) error {
 	_, err := tx.Exec("INSERT OR IGNORE INTO visit_alerts(reply_id,staff_id) SELECT ?,chat_id FROM staff", replyID)
 	return err
+}
+
+func (s *Store) DeclineWeb(token string) (bool, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	digest := sha256.Sum256([]byte(token))
+	var id int64
+	err = tx.QueryRow(`UPDATE replies SET decision='no', asked=0,
+ answers=json_object('name',answers->>'name','attendance',?,'drinks',json('[]'),'wishes',''),
+ decline_hash=NULL,link_hash=NULL,link_expires=NULL
+ WHERE decline_hash=? AND chat_id IS NULL AND decision!='no' RETURNING id`, domain.Declined, digest[:]).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err = queueRefusal(tx, id); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 func (s *Store) PendingAlerts() ([]usecase.Alert, error) {

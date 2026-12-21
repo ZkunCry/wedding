@@ -46,11 +46,98 @@ function Allergies() {
   )
 }
 
+function DeclineLink({ token }) {
+  const [copy, setCopy] = useState('idle')
+  const link = `${location.origin}/#decline=${token}`
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(link)
+      setCopy('copied')
+    } catch {
+      setCopy('manual')
+    }
+  }
+
+  return (
+    <div className="space-y-2 border-t border-wine/20 pt-4 text-[15px]">
+      <p>Если планы изменятся, по личной ссылке можно отказаться от визита до начала свадьбы. Сохраните её у себя и никому не пересылайте. После привязки к Telegram отказ доступен в боте в разделе «Моя анкета».</p>
+      <button type="button" className="py-2 font-semibold text-wine underline underline-offset-4" onClick={copyLink}>
+        {copy === 'copied' ? 'Личная ссылка скопирована' : 'Скопировать ссылку для отказа'}
+      </button>
+      {copy === 'manual' && (
+        <label className="block">Скопируйте ссылку вручную
+          <input className="mt-1 w-full rounded border p-2" readOnly value={link} onFocus={e => e.target.select()} />
+        </label>
+      )}
+    </div>
+  )
+}
+
+function DeclineVisit() {
+  const dialog = useRef(null)
+  const [status, setStatus] = useState('ready')
+  const [token, setToken] = useState('')
+
+  useEffect(() => {
+    function openLink() {
+      const value = new URLSearchParams(location.hash.slice(1)).get('decline')
+      if (!value) return
+      history.replaceState(null, '', location.pathname + location.search)
+      setToken(value)
+      setStatus('ready')
+      dialog.current.showModal()
+    }
+    openLink()
+    window.addEventListener('hashchange', openLink)
+    return () => window.removeEventListener('hashchange', openLink)
+  }, [])
+
+  async function decline() {
+    setStatus('saving')
+    try {
+      const response = await fetch('/api/rsvp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ declineToken: token }),
+      })
+      if (response.status === 410) return setStatus('invalid')
+      if (!response.ok || !(await response.json()).declined) throw new Error()
+      setStatus('saved')
+    } catch {
+      setStatus('error')
+    }
+  }
+
+  const finished = status === 'saved' || status === 'invalid'
+  return (
+    <dialog ref={dialog} aria-labelledby="decline-title" onCancel={e => { if (status === 'saving') e.preventDefault() }}
+      className="fixed inset-0 m-auto w-[min(90%,420px)] space-y-5 rounded-3xl bg-white p-6 text-center text-copy backdrop:bg-black/35">
+      <h2 id="decline-title">{status === 'saved' ? 'Спасибо, что сообщили!' : 'Отказ от визита'}</h2>
+      <p role="status">
+        {status === 'saved' ? 'Мы сохранили ваш отказ и предупредим организаторов.'
+          : status === 'invalid' ? 'Ссылка уже использована или недействительна. Если вы привязали анкету к Telegram, откройте «Моя анкета» в боте.'
+          : status === 'error' ? 'Не удалось получить подтверждение. Попробуйте ещё раз.'
+          : 'Вы точно не сможете прийти? Мы предупредим организаторов и оставим в анкете только имя и отказ.'}
+      </p>
+      {!finished && (
+        <button type="button" className="action w-full" disabled={status === 'saving'} onClick={decline}>
+          {status === 'saving' ? 'Сохраняем…' : 'Да, не смогу прийти'}
+        </button>
+      )}
+      <button type="button" className="py-2 underline underline-offset-4" disabled={status === 'saving'} onClick={() => dialog.current.close()}>
+        {finished ? 'Закрыть' : 'Оставить всё как есть'}
+      </button>
+    </dialog>
+  )
+}
+
 function GuestForm({ guest, bot }) {
   const dialog = useRef(null)
   const titleId = useId()
   const [attending, setAttending] = useState(false)
   const [telegramStart, setTelegramStart] = useState('')
+  const [declineToken, setDeclineToken] = useState('')
   const [status, setStatus] = useState('idle')
 
   async function submit(event) {
@@ -73,9 +160,10 @@ function GuestForm({ guest, bot }) {
         }),
       })
       if (response.status !== 201) throw new Error()
-      const { saved, telegramStart } = await response.json()
+      const { saved, telegramStart, declineToken } = await response.json()
       if (!saved) throw new Error()
       setTelegramStart(telegramStart)
+      setDeclineToken(declineToken)
       setStatus('saved')
     } catch {
       setStatus('error')
@@ -107,6 +195,7 @@ function GuestForm({ guest, bot }) {
               </>
             )}
             {attending && <a className="action" download="wedding.ics" href={calendarUrl}>Добавить в календарь</a>}
+            {declineToken && <DeclineLink token={declineToken} />}
             <button type="button" className="underline underline-offset-4" onClick={() => {
               setAttending(false)
               setStatus('idle')
@@ -162,6 +251,7 @@ export function GuestSurvey({ guests }) {
   return (
     <section>
       <h2>Для нас важно знать</h2>
+      <DeclineVisit />
       <div className="flex w-full flex-col items-center gap-6">
         <p>Пожалуйста, ответьте на несколько вопросов, чтобы подтвердить своё присутствие. Ваш ответ очень поможет нам в подготовке к свадьбе.</p>
         <div className="flex max-w-full flex-col">

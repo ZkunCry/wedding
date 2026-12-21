@@ -56,6 +56,44 @@ func initialize(db *sql.DB, dir string) error {
 	} else if version != 2 {
 		return fmt.Errorf("unsupported schema version %d", version)
 	}
+	// Keep the v2 contract for image rollback. Old Telegram buttons must never
+	// refer to another guest after the highest numbered reply is deleted.
+	var upgraded bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('replies') WHERE name='archived')").Scan(&upgraded); err != nil {
+		return err
+	}
+	if !upgraded {
+		_, err = tx.Exec(`
+ DROP VIEW current_replies;
+ CREATE TABLE new_replies (
+   id INTEGER PRIMARY KEY AUTOINCREMENT,
+   received TEXT NOT NULL,
+   chat_id INTEGER,
+   update_id INTEGER UNIQUE,
+   answers TEXT NOT NULL CHECK(json_valid(answers)),
+   asked INTEGER NOT NULL DEFAULT 0,
+   decision TEXT NOT NULL DEFAULT '' CHECK(decision IN ('','yes','no')),
+   link_hash BLOB UNIQUE,
+   link_expires INTEGER,
+   archived INTEGER NOT NULL DEFAULT 0,
+   decline_hash BLOB UNIQUE
+ );
+ INSERT INTO new_replies(id,received,chat_id,update_id,answers,asked,decision,link_hash,link_expires)
+ SELECT id,received,chat_id,update_id,answers,asked,decision,link_hash,link_expires FROM replies;
+ DROP TABLE replies;
+ ALTER TABLE new_replies RENAME TO replies;
+ CREATE INDEX replies_by_chat ON replies(chat_id,id);
+ CREATE VIEW current_replies AS SELECT * FROM replies r
+ WHERE archived=0 AND (r.chat_id IS NULL OR NOT EXISTS (
+   SELECT 1 FROM replies newer WHERE newer.chat_id=r.chat_id AND newer.archived=0 AND newer.id>r.id
+ ));
+ CREATE TRIGGER clear_reply_alerts AFTER DELETE ON replies BEGIN
+   DELETE FROM visit_alerts WHERE reply_id=OLD.id;
+ END;`)
+		if err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
