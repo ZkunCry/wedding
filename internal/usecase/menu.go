@@ -45,7 +45,7 @@ func (b *Bot) menu(id int64, role string, help bool, now time.Time) Message {
 		}
 	}
 	if help {
-		m.Text += "\n\n«Моя анкета» покажет сохранённые ответы. Чтобы изменить их, заполните анкету заново. Предыдущие ответы действуют до отправки новых.\n\nВ «Напоминаниях» можно включить или отключить сообщения. Для подтверждения визита привяжите анкету с сайта по личной ссылке или заполните её в боте."
+		m.Text += "\n\nОткройте «Моя анкета» и нажмите «Изменить ответ», чтобы обновить одно поле.\n\nВ «Напоминаниях» можно включить или отключить сообщения. Для подтверждения визита привяжите анкету с сайта по личной ссылке или заполните её в боте."
 		if role == "admin" || role == "organizer" {
 			m.Text += "\n\nВ разделе «Все анкеты» нажмите на имя гостя. В статистике учитывается последняя анкета каждого чата и каждая непривязанная анкета."
 		}
@@ -91,13 +91,13 @@ func (b *Bot) settings(id int64, now time.Time) (Message, error) {
 	} else {
 		m.row(Button{"Включить напоминания", "/remind"})
 	}
-	m.Text += "\n\nЗа месяц до свадьбы пришлём напоминание, за сутки — программу и адрес."
+	m.Text += "\n\nДля подписчиков — напоминания за месяц, за сутки и в день свадьбы в 10:00 по Сургуту."
 	if r == nil {
 		m.Text += "\n\nЧтобы получить запрос на подтверждение визита, откройте личную ссылку после заполнения анкеты на сайте или заполните анкету здесь."
 	} else if r.Confirmation == "yes" {
 		m.Text += "\n\nВы уже подтвердили визит."
 	} else {
-		m.Text += "\n\nВ сообщении за месяц можно подтвердить визит или сообщить об изменении планов."
+		m.Text += "\n\nЗа месяц можно подтвердить визит или сообщить об отказе. Если ответа не будет, спросим ещё раз за неделю."
 	}
 	m.row(Button{"Моя анкета", "/my"}, home)
 	return m, nil
@@ -115,7 +115,10 @@ func (b *Bot) personal(id int64, now time.Time) (Message, error) {
 		label = "Заполнить заново"
 	}
 	if now.Before(b.start) {
-		if c := b.chats[id]; c.Step != "" {
+		if r != nil && !hasDraft(b.chats[id]) {
+			m.row(Button{"Изменить ответ", "/edit"})
+		}
+		if c := b.chats[id]; hasDraft(c) {
 			m.row(Button{"Продолжить заполнение", "/continue"})
 		} else {
 			m.row(Button{label, "/rsvp"})
@@ -126,13 +129,54 @@ func (b *Bot) personal(id int64, now time.Time) (Message, error) {
 	return m, nil
 }
 
+func hasDraft(c Chat) bool {
+	return c.Step != "" && !(c.Step == "name" && c.Draft.Name == "" && c.EditField == "")
+}
+
+func (b *Bot) beginEdit(id, updateID int64, action string, now time.Time) (Message, error) {
+	c := b.chats[id]
+	if !now.Before(b.start) || hasDraft(c) {
+		return b.personal(id, now)
+	}
+	r, err := b.store.LatestReply(id)
+	if err != nil {
+		return Message{}, err
+	}
+	if r == nil {
+		return screen("В этом чате пока нет сохранённой анкеты."), nil
+	}
+	m := Message{Text: "Что изменить?\n\n" + showReply(r)}
+	fields := []Button{{"Имя и фамилия", "/edit_name"}, {"Участие", "/edit_attendance"}}
+	if r.Attendance == domain.Attending && r.Confirmation != "no" {
+		fields = append(fields, Button{"Трансфер", "/edit_transfer"}, Button{"Напитки", "/edit_drinks"}, Button{"Аллергии и непереносимость", "/edit_allergies"}, Button{"Пожелания", "/edit_wishes"})
+	}
+	for _, button := range fields {
+		if button.Action == action {
+			field := strings.TrimPrefix(action, "/edit_")
+			c.Step, c.EditField, c.Draft, c.UpdateID = field, field, *r, updateID
+			if field == "attendance" && (r.Attendance != domain.Attending || r.Confirmation == "no") {
+				c.EditField = "joining"
+			}
+			c.Last = surveyScreen(prompt(c), c)
+			return c.Last, b.save(id, c, nil, "")
+		}
+		m.row(button)
+	}
+	m.row(Button{"К анкете", "/my"}, home)
+	return m, nil
+}
+
+func canGoBack(c Chat) bool {
+	return c.Step != "name" && c.Step != c.EditField && !(c.Step == "attendance" && c.EditField == "joining")
+}
+
 func surveyScreen(m Message, c Chat) Message {
 	for i, choice := range m.Options {
 		m.row(Button{choice, fmt.Sprintf("answer:%d:%d", c.UpdateID, i)})
 	}
 	m.Options = nil
 	controls := []Button{}
-	if c.Step != "name" {
+	if canGoBack(c) {
 		controls = append(controls, Button{"Назад", fmt.Sprintf("answer:%d:back", c.UpdateID)})
 	}
 	controls = append(controls, Button{"Отменить", fmt.Sprintf("answer:%d:cancel", c.UpdateID)})
@@ -146,6 +190,9 @@ func previous(c *Chat) {
 	case "attendance":
 		c.Step = "name"
 	case "transfer":
+		if c.EditField == "joining" {
+			c.Draft.Transfer = nil
+		}
 		c.Step = "attendance"
 	case "drinks":
 		c.Step = "transfer"
@@ -164,7 +211,7 @@ func previous(c *Chat) {
 	}
 }
 
-var navigation = regexp.MustCompile(`^/(menu|help|my|settings|mute|remind|info|rsvp|continue|guests(_[0-9]+)?|guest_[0-9]+(_[0-9]+)?|stats|organizers|invite|remove_[0-9]+|revoke_[0-9]+|link_[0-9]+)$`)
+var navigation = regexp.MustCompile(`^/(menu|help|my|edit(_[a-z]+)?|settings|mute|remind|info|rsvp|continue|guests(_[0-9]+)?|guest_[0-9]+(_[0-9]+)?|stats|organizers|invite|remove_[0-9]+|revoke_[0-9]+|link_[0-9]+)$`)
 
 func (b *Bot) Click(id, updateID int64, action string, now time.Time) (Message, error) {
 	if b.inviting == id {

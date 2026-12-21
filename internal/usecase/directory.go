@@ -244,7 +244,7 @@ func (b *Bot) guestPage(page int) (Message, error) {
 			status = "Отказ"
 		case r.Confirmation == "yes":
 			status = "Подтверждено"
-		case r.Attendance == "К сожалению, не смогу":
+		case r.Attendance == domain.Declined:
 			status = "Не придёт"
 		case r.Attendance == "Пока не знаю":
 			status = "Под вопросом"

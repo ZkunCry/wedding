@@ -96,7 +96,7 @@ func saveState(tx *sql.Tx, id int64, c usecase.Chat) error {
 	return err
 }
 
-func (s *Store) SaveChat(id int64, c usecase.Chat, reply *domain.Reply) error {
+func (s *Store) SaveChat(id int64, c usecase.Chat, reply *domain.Reply, editField string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -107,7 +107,12 @@ func (s *Store) SaveChat(id int64, c usecase.Chat, reply *domain.Reply) error {
 		if err != nil {
 			return err
 		}
-		if _, err = tx.Exec(insertReply, time.Now().UTC().Format(time.RFC3339Nano), id, c.UpdateID, string(data)); err != nil {
+		if editField != "" {
+			err = updateReply(tx, id, reply.Attendance, string(data), editField)
+		} else {
+			_, err = tx.Exec(insertReply, time.Now().UTC().Format(time.RFC3339Nano), id, c.UpdateID, string(data))
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -115,4 +120,26 @@ func (s *Store) SaveChat(id int64, c usecase.Chat, reply *domain.Reply) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+func updateReply(tx *sql.Tx, chatID int64, attendance, answers, field string) error {
+	var replyID int64
+	var previous, decision string
+	if err := tx.QueryRow("SELECT id,answers->>'attendance',decision FROM current_replies WHERE chat_id=?", chatID).Scan(&replyID, &previous, &decision); err != nil {
+		return err
+	}
+	reset := previous != attendance || field == "joining" && decision == "no"
+	if previous == domain.Attending && decision != "no" && attendance == domain.Declined {
+		if err := queueRefusal(tx, replyID); err != nil {
+			return err
+		}
+		decision = "no"
+	} else if reset {
+		decision = ""
+		if _, err := tx.Exec("DELETE FROM visit_alerts WHERE reply_id=?", replyID); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec("UPDATE replies SET answers=?,decision=?,asked=CASE WHEN ? THEN 0 ELSE asked END WHERE id=? AND chat_id=?", answers, decision, reset, replyID, chatID)
+	return err
 }

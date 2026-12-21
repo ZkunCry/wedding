@@ -255,8 +255,18 @@ function Invitation() {
       </section>
 
       <GuestSurvey guests={guests} />
-      <footer className="font-script text-[74.4px]/none text-ink max-[380px]:text-[18vw] sm:text-[111.6px]">
-        со всей нашей любовью
+      <footer className="gap-7 pb-14 sm:gap-9 sm:pb-20">
+        <img
+          src="/couple.jpg"
+          alt="Настасья и Евгений держатся за руки под деревом"
+          width="854"
+          height="1280"
+          loading="lazy"
+          className="aspect-3/4 w-full max-w-[360px] rounded-t-full border border-wine/60 bg-white object-cover object-[50%_75%] p-2 saturate-75"
+        />
+        <p className="bg-radial from-white via-white/95 via-55% to-transparent font-script text-[clamp(44px,13vw,84px)]/none text-ink">
+          со всей нашей любовью
+        </p>
       </footer>
     </main>
   );

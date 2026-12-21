@@ -105,15 +105,17 @@ func TestPrivateSurvey(t *testing.T) {
 }
 
 type delivery struct {
-	ids  []int64
-	fail bool
+	ids      []int64
+	messages []usecase.Message
+	fail     bool
 }
 
-func (s *delivery) Send(_ context.Context, id int64, _ usecase.Message) error {
+func (s *delivery) Send(_ context.Context, id int64, m usecase.Message) error {
 	if s.fail {
 		return fmt.Errorf("offline")
 	}
 	s.ids = append(s.ids, id)
+	s.messages = append(s.messages, m)
 	return nil
 }
 
@@ -122,7 +124,7 @@ func TestReminder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := time.Date(2027, 7, 10, 11, 30, 0, 0, time.UTC)
+	start := time.Date(2027, 7, 10, 16, 30, 0, 0, time.FixedZone("Surgut", 5*3600))
 	defer f.Close()
 	bot, err := usecase.NewBot(f, start, "Свадьба", "TestWeddingBot")
 	if err != nil {
@@ -148,7 +150,24 @@ func TestReminder(t *testing.T) {
 	if err := bot.Remind(t.Context(), month, sender); err != nil || len(sender.ids) != 2 || sender.ids[0]+sender.ids[1] != 17 {
 		t.Fatal("wrong recipients", sender.ids, err)
 	}
-	sender.ids = nil
+	sender = &delivery{}
+	week := time.Date(2027, 7, 3, 11, 30, 0, 0, time.UTC)
+	for i, text := range []string{"/edit_name", "Ольга Иванова"} {
+		if _, err := bot.Handle(10, int64(100+i), text, month.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := bot.Remind(t.Context(), week.Add(-time.Second), sender); err != nil || len(sender.ids) != 0 {
+		t.Fatal("early follow-up", err)
+	}
+	if err := bot.Remind(t.Context(), week, sender); err != nil || len(sender.ids) != 1 || sender.ids[0] != 10 || sender.messages[0].VisitID == 0 || !strings.Contains(sender.messages[0].Text, "Ольга Иванова") {
+		t.Fatal("missing confirmation buttons or unexpected recipient", err, sender)
+	}
+	bot, err = usecase.NewBot(f, start, "Свадьба", "TestWeddingBot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender = &delivery{}
 	due := start.Add(-24 * time.Hour)
 	if err := bot.Remind(t.Context(), due.Add(-time.Second), sender); err != nil || len(sender.ids) != 0 {
 		t.Fatal("early reminder")
@@ -170,6 +189,26 @@ func TestReminder(t *testing.T) {
 	}
 	if len(sender.ids) != 2 || sender.ids[0]+sender.ids[1] != 17 {
 		t.Fatal(sender.ids)
+	}
+	morning := time.Date(2027, 7, 10, 5, 0, 0, 0, time.UTC)
+	sender = &delivery{}
+	if err := bot.Remind(t.Context(), morning.Add(-time.Second), sender); err != nil || len(sender.ids) != 0 {
+		t.Fatal("early morning", err)
+	}
+	if err := bot.Remind(t.Context(), morning, sender); err != nil || len(sender.ids) != 2 || sender.ids[0]+sender.ids[1] != 17 {
+		t.Fatal(sender.ids, err)
+	}
+	for _, m := range sender.messages {
+		if m.VisitID != 0 || !strings.Contains(m.Text, "Сегодня наша свадьба") || !strings.Contains(m.Text, "16:30") {
+			t.Fatal(m)
+		}
+	}
+	bot, err = usecase.NewBot(f, start, "Свадьба", "TestWeddingBot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bot.Remind(t.Context(), start.Add(-time.Minute), sender); err != nil || len(sender.ids) != 2 {
+		t.Fatal("duplicate morning reminder", err)
 	}
 }
 

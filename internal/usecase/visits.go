@@ -24,7 +24,7 @@ type Visits interface {
 	ReplyLink(int64, time.Time) (string, error)
 	Claim(int64, string, time.Time, Chat) (bool, error)
 	CurrentGuests() ([]Guest, error)
-	MarkAsked(int64) error
+	SaveReminder(int64, Chat, int64) error
 	Confirm(int64, int64, string) (bool, error)
 	PendingAlerts() ([]Alert, error)
 	AlertSent(Alert) error
@@ -68,6 +68,10 @@ func (b *Bot) SendAlerts(ctx context.Context, sender Messenger) error {
 	return failed
 }
 
+func (b *Bot) morning() time.Time {
+	return time.Date(b.start.Year(), b.start.Month(), b.start.Day(), 10, 0, 0, 0, b.start.Location())
+}
+
 func (b *Bot) Remind(ctx context.Context, now time.Time, sender Messenger) error {
 	alertsErr := b.SendAlerts(ctx, sender)
 	if now.Before(b.start.AddDate(0, -1, 0)) || !now.Before(b.start) {
@@ -83,7 +87,9 @@ func (b *Bot) Remind(ctx context.Context, now time.Time, sender Messenger) error
 			byChat[g.ChatID] = g
 		}
 	}
+	week := !now.Before(b.start.AddDate(0, 0, -7))
 	day := !now.Before(b.start.Add(-24 * time.Hour))
+	morning := !now.Before(b.morning())
 	var failed error
 	for id, c := range b.chats {
 		if !c.Subscribed || c.Notified {
@@ -93,12 +99,22 @@ func (b *Bot) Remind(ctx context.Context, now time.Time, sender Messenger) error
 		if linked && (guest.Confirmation == "no" || guest.Attendance != domain.Attending) {
 			continue
 		}
-		ask := linked && !guest.Asked
+		ask := linked && guest.Confirmation == "" && (!guest.Asked || week && !c.WeekSent)
 		linkReminder := !linked && !c.LinkReminderSent
-		if !day && !ask && !linkReminder {
+		sendDayBefore := day && !c.DaySent
+		if !morning && !sendDayBefore && !ask && !linkReminder {
 			continue
 		}
-		msg := Message{Text: "Напоминаем о нашей свадьбе!\n" + b.info}
+		title := "Напоминаем о нашей свадьбе!"
+		switch {
+		case morning:
+			title = "Сегодня наша свадьба! Ждём вас к " + b.start.Format("15:04") + " по времени Сургута."
+		case day:
+			title = "Скоро встречаемся на нашей свадьбе!"
+		case ask && guest.Asked:
+			title = "Свадьба уже скоро! Мы ещё не получили ваше подтверждение."
+		}
+		msg := Message{Text: title + "\n\n" + b.info}
 		if ask {
 			msg.VisitID = guest.ID
 			msg.Text += "\n\nВаша анкета\n" + showReply(&guest.Reply) + "\n\nВы подтверждаете свой визит?"
@@ -116,21 +132,18 @@ func (b *Bot) Remind(ctx context.Context, now time.Time, sender Messenger) error
 			continue
 		}
 		if ask {
-			if err := b.store.MarkAsked(guest.ID); err != nil {
-				return err
-			}
+			// Don't ask again within a day of a late first request.
+			c.WeekSent = !now.Before(b.start.AddDate(0, 0, -8))
 		}
-		if linkReminder {
-			c.LinkReminderSent = true
-		}
-		if day {
+		c.LinkReminderSent = c.LinkReminderSent || linkReminder
+		c.DaySent = day
+		if morning {
 			c.Notified, c.Subscribed = true, false
 		}
-		if day || linkReminder {
-			if err := b.save(id, c, nil); err != nil {
-				return err
-			}
+		if err := b.store.SaveReminder(id, c, msg.VisitID); err != nil {
+			return err
 		}
+		b.chats[id] = c
 	}
 	return errors.Join(alertsErr, failed)
 }

@@ -3,6 +3,7 @@ package storage
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"time"
 
@@ -76,9 +77,21 @@ func (s *Store) CurrentGuests() ([]usecase.Guest, error) {
 	return guests, rows.Err()
 }
 
-func (s *Store) MarkAsked(replyID int64) error {
-	_, err := s.db.Exec("UPDATE replies SET asked=1 WHERE id=?", replyID)
-	return err
+func (s *Store) SaveReminder(chatID int64, c usecase.Chat, replyID int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if replyID != 0 {
+		if _, err = tx.Exec("UPDATE replies SET asked=1 WHERE id=? AND chat_id=?", replyID, chatID); err != nil {
+			return err
+		}
+	}
+	if err = saveState(tx, chatID, c); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) Confirm(chatID, replyID int64, decision string) (bool, error) {
@@ -97,11 +110,16 @@ func (s *Store) Confirm(chatID, replyID int64, decision string) (bool, error) {
 		return false, err
 	}
 	if decision == "no" {
-		if _, err = tx.Exec("INSERT INTO visit_alerts(reply_id,staff_id) SELECT ?,chat_id FROM staff", replyID); err != nil {
+		if err = queueRefusal(tx, replyID); err != nil {
 			return false, err
 		}
 	}
 	return true, tx.Commit()
+}
+
+func queueRefusal(tx *sql.Tx, replyID int64) error {
+	_, err := tx.Exec("INSERT OR IGNORE INTO visit_alerts(reply_id,staff_id) SELECT ?,chat_id FROM staff", replyID)
+	return err
 }
 
 func (s *Store) PendingAlerts() ([]usecase.Alert, error) {

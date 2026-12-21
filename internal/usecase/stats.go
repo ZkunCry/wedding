@@ -16,6 +16,10 @@ func (b *Bot) stats() (string, error) {
 	var allergy, none, unknown, wishes, empty int
 	drinks, transfer := map[string]int{}, map[string]int{}
 	for _, g := range guests {
+		if g.Confirmation == "no" {
+			changed++
+			continue
+		}
 		switch g.Attendance {
 		case "Пока не знаю":
 			unsure++
@@ -23,10 +27,6 @@ func (b *Bot) stats() (string, error) {
 		case domain.Attending:
 		default:
 			declined++
-			continue
-		}
-		if g.Confirmation == "no" {
-			changed++
 			continue
 		}
 		expected++

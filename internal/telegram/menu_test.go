@@ -182,6 +182,106 @@ func TestGuestButtons(t *testing.T) {
 	}
 }
 
+func TestEditSavedAnswers(t *testing.T) {
+	db, bot := testMenu(t)
+	now := time.Now()
+	start := now.AddDate(0, 3, 0)
+	data := domain.Reply{Name: "Анна", Attendance: domain.Attending, Transfer: new("Да"), Drinks: []string{domain.Sober}, Allergies: new("Нет"), Wishes: "Овощи"}
+	token, err := db.Save(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seq int64
+	var m usecase.Message
+	send := func(text string) {
+		t.Helper()
+		seq++
+		if strings.HasPrefix(text, "/") || strings.HasPrefix(text, "answer:") {
+			m, err = bot.Click(9, seq, text, now)
+		} else {
+			m, err = bot.Handle(9, seq, text, now)
+		}
+		if err != nil {
+			t.Fatal(text, err)
+		}
+	}
+	tap := func(label string) { t.Helper(); send(findButton(t, m, label)) }
+	m, err = bot.Handle(9, 100, "/start claim_"+token, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tap("Моя анкета")
+	tap("Изменить ответ")
+	tap("Имя и фамилия")
+	send("Анна Петрова")
+	tap("Изменить ещё один ответ")
+	tap("Напитки")
+	tap("Вино")
+	bot, err = usecase.NewBot(db, start, "Свадьба", "TestWeddingBot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tap("Готово")
+	tap("Изменить ещё один ответ")
+	tap("Аллергии и непереносимость")
+	tap("Да")
+	send("Молоко")
+	tap("Изменить ещё один ответ")
+	tap("Пожелания")
+	tap("Убрать пожелания")
+	tap("Изменить ещё один ответ")
+	tap("Напитки")
+	tap("Водка")
+	tap("Отменить")
+	now = start.AddDate(0, -1, 0)
+	sender := &delivery{}
+	if err = bot.Remind(t.Context(), now, sender); err != nil || len(sender.messages) != 1 {
+		t.Fatal(sender, err)
+	}
+	if _, changed, err := bot.Confirm(9, 1, "yes", now); err != nil || !changed {
+		t.Fatal(err)
+	}
+	send("/edit")
+	tap("Трансфер")
+	tap("Нет")
+	rows, err := db.CurrentGuests()
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	r := rows[0]
+	if r.ID != 1 || r.Name != "Анна Петрова" || r.Confirmation != "yes" || *r.Transfer != "Нет" || *r.Allergies != "Молоко" || r.Wishes != "" || strings.Join(r.Drinks, ",") != "Вино" {
+		t.Fatal(r)
+	}
+	if _, count, err := db.List(0, 10); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+	if err = bot.Remind(t.Context(), start.AddDate(0, 0, -7), sender); err != nil || len(sender.messages) != 1 {
+		t.Fatal("confirmed guest asked again", err)
+	}
+	if err = db.SetAdmin(1); err != nil {
+		t.Fatal(err)
+	}
+	send("/edit")
+	tap("Участие")
+	tap(domain.Declined)
+	if alerts, err := db.PendingAlerts(); err != nil || len(alerts) != 1 || alerts[0].StaffID != 1 {
+		t.Fatal(alerts, err)
+	}
+	if err = bot.Remind(t.Context(), start.Add(-time.Hour), sender); err != nil || len(sender.ids) != 2 || sender.ids[1] != 1 {
+		t.Fatal("unexpected recipient", sender.ids, err)
+	}
+	send("/edit")
+	tap("Участие")
+	tap(domain.Attending)
+	tap("Нет")
+	tap(domain.Sober)
+	tap("Нет")
+	tap("Пропустить")
+	if r, err := db.LatestReply(9); err != nil || r.Attendance != domain.Attending || r.Confirmation != "" || r.Name != "Анна Петрова" {
+		t.Fatal(r, err)
+	}
+}
+
 func TestMenuTelegram(t *testing.T) {
 	_, bot := testMenu(t)
 	var updates, acks, edits int

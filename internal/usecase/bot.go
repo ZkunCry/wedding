@@ -23,9 +23,12 @@ type Message struct {
 
 type Chat struct {
 	Step             string
+	EditField        string
 	Draft            domain.Reply
 	Subscribed       bool
 	LinkReminderSent bool
+	WeekSent         bool
+	DaySent          bool
 	Notified         bool
 	UpdateID         int64
 	Last             Message
@@ -33,7 +36,7 @@ type Chat struct {
 
 type Conversations interface {
 	Load() (map[int64]Chat, error)
-	SaveChat(int64, Chat, *domain.Reply) error
+	SaveChat(int64, Chat, *domain.Reply, string) error
 	LatestReply(int64) (*domain.Reply, error)
 	Directory
 	Visits
@@ -60,8 +63,8 @@ func NewBot(store Conversations, start time.Time, info, username string) (*Bot, 
 	return &Bot{store: store, chats: chats, start: start, info: info, username: username}, nil
 }
 
-func (b *Bot) save(id int64, c Chat, reply *domain.Reply) error {
-	if err := b.store.SaveChat(id, c, reply); err != nil {
+func (b *Bot) save(id int64, c Chat, reply *domain.Reply, editField string) error {
+	if err := b.store.SaveChat(id, c, reply, editField); err != nil {
 		return err
 	}
 	b.chats[id] = c
@@ -84,8 +87,8 @@ func (b *Bot) Handle(id, updateID int64, text string, now time.Time) (Message, e
 		}
 	}
 	if token, ok := strings.CutPrefix(text, "/start claim_"); ok && now.Before(b.start) {
-		c.Subscribed, c.Notified = true, false
-		c.Step, c.Draft = "", domain.Reply{}
+		c.Subscribed = !c.Notified
+		c.Step, c.EditField, c.Draft = "", "", domain.Reply{}
 		c.UpdateID = updateID
 		c.Last = Message{Text: "Анкета привязана к этому чату. " + b.reminderStatus(now), Buttons: [][]Button{{{"Моя анкета", "/my"}, home}}}
 		saved, err := b.store.Claim(id, token, now, c)
@@ -101,20 +104,30 @@ func (b *Bot) Handle(id, updateID int64, text string, now time.Time) (Message, e
 	if msg, handled, err := b.command(id, text, now); handled {
 		return msg, err
 	}
+	if text == "/edit" || strings.HasPrefix(text, "/edit_") {
+		return b.beginEdit(id, updateID, text, now)
+	}
 	answer, complete := b.advance(&c, text, now)
 	var submitted *domain.Reply
+	var edited string
 	if complete {
 		if !c.Draft.Valid() {
 			return Message{}, ErrInvalid
 		}
 		answered := c.Draft
 		submitted = &answered
-		c.Subscribed = c.Draft.Attendance == domain.Attending && now.Before(b.start)
-		c.Notified = false
-		c.Step, c.Draft = "", domain.Reply{}
+		edited = c.EditField
+		if edited == "" || edited == "joining" || edited == "attendance" && c.Draft.Attendance != domain.Attending {
+			c.Subscribed = c.Draft.Attendance == domain.Attending && !c.Notified
+		}
+		c.Step, c.EditField, c.Draft = "", "", domain.Reply{}
 		answer.Text = "Спасибо! Ваш ответ сохранён."
+		if edited != "" {
+			answer.Text = "Изменения сохранены."
+			answer.row(Button{"Изменить ещё один ответ", "/edit"})
+		}
 		answer.row(Button{"Моя анкета", "/my"}, Button{"Напоминания", "/settings"})
-		if c.Subscribed {
+		if c.Subscribed && edited == "" {
 			answer.Text += " " + b.reminderStatus(now)
 		}
 	}
@@ -125,22 +138,25 @@ func (b *Bot) Handle(id, updateID int64, text string, now time.Time) (Message, e
 		answer.row(home)
 	}
 	c.Last = answer
-	return answer, b.save(id, c, submitted)
+	return answer, b.save(id, c, submitted, edited)
 }
 
 func (b *Bot) reminderStatus(now time.Time) string {
-	if !now.Before(b.start.Add(-24 * time.Hour)) {
+	if !now.Before(b.morning()) {
 		return "Напоминание придёт в ближайшее время. Отключить — /stop."
 	}
-	if !now.Before(b.start.AddDate(0, -1, 0)) {
-		return "Если визит ещё не подтверждён, проверьте сообщения бота. За сутки пришлю напоминание. Отключить — /stop."
+	if !now.Before(b.start.Add(-24 * time.Hour)) {
+		return "В день свадьбы в 10:00 по Сургуту пришлю программу и адрес. Отключить — /stop."
 	}
-	return "За месяц до свадьбы попрошу подтвердить визит по привязанной анкете. За сутки пришлю напоминание. Отключить — /stop."
+	if !now.Before(b.start.AddDate(0, -1, 0)) {
+		return "Если визит ещё не подтверждён, проверьте сообщения бота. Напомню о свадьбе за сутки и в день свадьбы в 10:00 по Сургуту. Отключить — /stop."
+	}
+	return "За месяц попрошу подтвердить визит по привязанной анкете. Если ответа не будет, спрошу ещё раз за неделю. Напомню о свадьбе за сутки и в день свадьбы в 10:00 по Сургуту. Отключить — /stop."
 }
 
 func (b *Bot) advance(c *Chat, text string, now time.Time) (Message, bool) {
 	if text == "/stop" || text == "/cancel" {
-		c.Step, c.Draft = "", domain.Reply{}
+		c.Step, c.EditField, c.Draft = "", "", domain.Reply{}
 		if text == "/stop" {
 			c.Subscribed = false
 			return Message{Text: "Напоминания отключены. Запустить анкету — /start."}, false
@@ -155,12 +171,12 @@ func (b *Bot) advance(c *Chat, text string, now time.Time) (Message, bool) {
 		if c.Step == "" {
 			return Message{Text: "Нет незавершённой анкеты."}, false
 		}
-		if text == "/back" {
+		if text == "/back" && canGoBack(*c) {
 			previous(c)
 		}
 		return prompt(*c), false
 	case "/start", "/start rsvp", "/rsvp":
-		c.Step, c.Draft = "name", domain.Reply{Drinks: []string{}}
+		c.Step, c.EditField, c.Draft = "name", "", domain.Reply{Drinks: []string{}}
 		return Message{Text: b.info + "\n\nЧтобы заполнить анкету, напишите имя и фамилию одним сообщением. Если уже отвечали, откройте «Моя анкета».", Buttons: [][]Button{{{"Моя анкета", "/my"}, {"Напоминания", "/settings"}}, {{"Помощь", "/help"}}}}, false
 	case "/mute":
 		c.Subscribed = false
@@ -178,7 +194,8 @@ func (b *Bot) advance(c *Chat, text string, now time.Time) (Message, bool) {
 		}
 		return Message{Text: "Выберите действие в меню или откройте подсказки.", Buttons: [][]Button{{{"Помощь", "/help"}}}}, false
 	}
-	switch c.Step {
+	step := c.Step
+	switch step {
 	case "name":
 		if domain.TextOK(text, 100) {
 			c.Draft.Name = text
@@ -189,6 +206,9 @@ func (b *Bot) advance(c *Chat, text string, now time.Time) (Message, bool) {
 			c.Draft.Attendance = text
 			if text != domain.Attending {
 				c.Draft = domain.Reply{Name: c.Draft.Name, Attendance: text, Drinks: []string{}}
+				return Message{}, true
+			}
+			if c.EditField == "attendance" || c.EditField == "joining" && c.Draft.Transfer != nil {
 				return Message{}, true
 			}
 			c.Step = "transfer"
@@ -207,6 +227,9 @@ func (b *Bot) advance(c *Chat, text string, now time.Time) (Message, bool) {
 			c.Step = "allergies"
 		case slices.Contains(domain.Drinks, text):
 			drinks := slices.Clone(c.Draft.Drinks)
+			if slices.Contains(drinks, domain.Sober) {
+				drinks = []string{}
+			}
 			if i := slices.Index(drinks, text); i >= 0 {
 				drinks = slices.Delete(drinks, i, i+1)
 			} else {
@@ -229,11 +252,16 @@ func (b *Bot) advance(c *Chat, text string, now time.Time) (Message, bool) {
 		}
 	case "wishes":
 		if domain.TextOK(text, 1000) {
-			if text != skip {
+			if c.EditField == "wishes" && text == "Убрать пожелания" {
+				c.Draft.Wishes = ""
+			} else if text != skip {
 				c.Draft.Wishes = text
 			}
 			return Message{}, true
 		}
+	}
+	if c.EditField != "" && c.EditField != "joining" && step != c.Step && c.Step != "products" {
+		return Message{}, true
 	}
 	return prompt(*c), false
 }
@@ -243,6 +271,9 @@ func prompt(c Chat) Message {
 	case "name":
 		return Message{Text: "Укажите имя и фамилию, до 100 символов."}
 	case "attendance":
+		if c.EditField == "attendance" && c.Draft.Attendance == domain.Attending {
+			return Message{Text: "Придёте ли вы на праздник? Если выберете отказ или «Пока не знаю», ответы о трансфере, напитках, аллергиях и пожеланиях будут удалены.", Options: domain.Attendance}
+		}
 		return Message{Text: "Придёте ли вы на праздник?\n\nЕсли пока не уверены или не сможете прийти, сохраним ваш ответ сразу. Позже его можно изменить.", Options: domain.Attendance}
 	case "transfer":
 		return Message{Text: "Понадобится ли вам трансфер?", Options: domain.YesNo}
@@ -257,6 +288,9 @@ func prompt(c Chat) Message {
 	case "products":
 		return Message{Text: "Какие продукты нужно исключить? Напишите их одним сообщением, например «орехи, молоко». До 1000 символов."}
 	default:
+		if c.EditField == "wishes" {
+			return Message{Text: "Напишите новые пожелания одним сообщением до 1000 символов или удалите прежние.", Options: []string{"Убрать пожелания"}}
+		}
 		return Message{Text: "Последний шаг. Напишите пожелания одним сообщением до 1000 символов или нажмите «Пропустить». После этого сохраним анкету.", Options: []string{skip}}
 	}
 }
