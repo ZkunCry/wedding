@@ -83,12 +83,31 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          docker load -i image.tar.gz
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$IMAGE:$GITHUB_SHA" | tee push.log
-          digest=$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' push.log | tail -1)
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          umask 077
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          gzip -dc image.tar.gz > "$work/image.tar"
+          printf '%s' "$GH_TOKEN" | skopeo login --authfile "$work/auth.json" \
+            -u "$GITHUB_ACTOR" --password-stdin ghcr.io
+          unset GH_TOKEN
+
+          for attempt in 1 2 3; do
+            echo "Publishing $IMAGE:$GITHUB_SHA (attempt $attempt/3)"
+            if skopeo copy --authfile "$work/auth.json" --digestfile "$work/digest" \
+                "docker-archive:$work/image.tar" "docker://$IMAGE:$GITHUB_SHA"; then
+              digest=$(cat "$work/digest")
+              [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+              # Read every layer back by digest before allowing the VPS to deploy.
+              if skopeo copy --authfile "$work/auth.json" --preserve-digests \
+                  "docker://$IMAGE@$digest" "dir:$work/check-$attempt"; then
+                echo "digest=$digest" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
+            if (( attempt < 3 )); then sleep $((attempt * 10)); fi
+          done
+          echo "::error::Failed to publish and download the complete image from GHCR"
+          exit 1
 
   deploy:
     needs: publish
