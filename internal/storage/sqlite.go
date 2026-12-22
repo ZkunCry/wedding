@@ -3,6 +3,7 @@ package storage
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -51,15 +52,14 @@ func (s *Store) Save(r domain.Reply) (usecase.ReplyLinks, error) {
 		return usecase.ReplyLinks{}, err
 	}
 	now := time.Now().UTC()
-	var links usecase.ReplyLinks
-	var digest, declineHash []byte
-	if r.Attendance == domain.Attending {
-		links.Telegram, digest = replyToken()
-	}
+	telegram, digest := replyToken()
+	edit, editHash := replyToken()
+	links := usecase.ReplyLinks{Telegram: telegram, Edit: edit}
+	var declineHash []byte
 	if r.Attendance != domain.Declined {
 		links.Decline, declineHash = replyToken()
 	}
-	_, err = s.db.Exec("INSERT INTO replies(received,answers,link_hash,link_expires,decline_hash) VALUES(?,?,?,?,?)", now.Format(time.RFC3339Nano), string(data), digest, now.Add(linkTTL).Unix(), declineHash)
+	_, err = s.db.Exec("INSERT INTO replies(received,answers,link_hash,link_expires,decline_hash,edit_hash) VALUES(?,?,?,?,?,?)", now.Format(time.RFC3339Nano), string(data), digest, now.Add(linkTTL).Unix(), declineHash, editHash)
 	return links, err
 }
 
@@ -126,13 +126,10 @@ func (s *Store) SaveChat(id int64, c usecase.Chat, reply *domain.Reply, editFiel
 }
 
 func submitReply(tx *sql.Tx, id, updateID int64, attendance, answers string) error {
-	var withdrawing bool
-	if attendance == domain.Declined {
-		err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM current_replies WHERE chat_id=?
- AND answers->>'attendance'!=? AND decision!='no')`, id, domain.Declined).Scan(&withdrawing)
-		if err != nil {
-			return err
-		}
+	var previous string
+	err := tx.QueryRow("SELECT CASE WHEN decision='no' THEN ? ELSE answers->>'attendance' END FROM current_replies WHERE chat_id=?", domain.Declined, id).Scan(&previous)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
 	}
 	res, err := tx.Exec(insertReply, time.Now().UTC().Format(time.RFC3339Nano), id, updateID, answers)
 	if err != nil {
@@ -141,21 +138,25 @@ func submitReply(tx *sql.Tx, id, updateID int64, attendance, answers string) err
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return err
 	}
-	if attendance != domain.Declined {
-		_, err = tx.Exec("DELETE FROM visit_alerts WHERE reply_id IN (SELECT id FROM replies WHERE chat_id=?)", id)
-		return err
-	}
-	if !withdrawing {
+	if previous == "" {
 		return nil
 	}
 	number, err := res.LastInsertId()
 	if err != nil {
 		return err
 	}
-	if _, err = tx.Exec("UPDATE replies SET decision='no' WHERE id=?", number); err != nil {
+	if _, err = tx.Exec("DELETE FROM visit_alerts WHERE reply_id IN (SELECT id FROM replies WHERE chat_id=?)", id); err != nil {
 		return err
 	}
-	return queueRefusal(tx, number)
+	if previous == attendance {
+		return nil
+	}
+	if attendance == domain.Declined {
+		if _, err = tx.Exec("UPDATE replies SET decision='no' WHERE id=?", number); err != nil {
+			return err
+		}
+	}
+	return queueChange(tx, number)
 }
 
 func updateReply(tx *sql.Tx, chatID int64, attendance, answers, field string) error {
@@ -164,18 +165,27 @@ func updateReply(tx *sql.Tx, chatID int64, attendance, answers, field string) er
 	if err := tx.QueryRow("SELECT id,answers->>'attendance',decision FROM current_replies WHERE chat_id=?", chatID).Scan(&replyID, &previous, &decision); err != nil {
 		return err
 	}
-	reset := previous != attendance || field == "joining" && decision == "no"
-	if previous != domain.Declined && decision != "no" && attendance == domain.Declined {
-		if err := queueRefusal(tx, replyID); err != nil {
-			return err
-		}
-		decision = "no"
-	} else if reset {
+	if decision == "no" && field != "joining" && field != "attendance" {
+		_, err := tx.Exec("UPDATE replies SET answers=? WHERE id=?", answers, replyID)
+		return err
+	}
+	return replaceAnswer(tx, replyID, previous, decision, attendance, answers)
+}
+
+func replaceAnswer(tx *sql.Tx, id int64, previous, decision, attendance, answers string) error {
+	if decision == "no" {
+		previous = domain.Declined
+	}
+	changed := previous != attendance
+	if changed {
 		decision = ""
-		if _, err := tx.Exec("DELETE FROM visit_alerts WHERE reply_id=?", replyID); err != nil {
+		if attendance == domain.Declined {
+			decision = "no"
+		}
+		if err := queueChange(tx, id); err != nil {
 			return err
 		}
 	}
-	_, err := tx.Exec("UPDATE replies SET answers=?,decision=?,asked=CASE WHEN ? THEN 0 ELSE asked END WHERE id=? AND chat_id=?", answers, decision, reset, replyID, chatID)
+	_, err := tx.Exec("UPDATE replies SET answers=?,decision=?,asked=CASE WHEN ? THEN 0 ELSE asked END WHERE id=?", answers, decision, changed, id)
 	return err
 }

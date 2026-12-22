@@ -9,10 +9,11 @@ import (
 const (
 	Attending = "Да, приду"
 	Declined  = "К сожалению, не смогу"
+	Unsure    = "Пока не знаю"
 	Sober     = "Я не пью алкоголь"
 )
 
-var Attendance = []string{Attending, Declined, "Пока не знаю"}
+var Attendance = []string{Attending, Declined, Unsure}
 var YesNo = []string{"Да", "Нет"}
 var Drinks = []string{"Водка", "Виски", "Вино", Sober}
 

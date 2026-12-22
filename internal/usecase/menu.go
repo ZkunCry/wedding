@@ -81,7 +81,7 @@ func (b *Bot) settings(id int64, now time.Time) (Message, error) {
 	if err != nil {
 		return Message{}, err
 	}
-	if r != nil && (r.Attendance != domain.Attending || r.Confirmation == "no") {
+	if r != nil && (r.Attendance == domain.Declined || r.Confirmation == "no") {
 		return Message{Text: "По вашей анкете визит не запланирован. Если планы изменились, обновите ответы.", Buttons: [][]Button{{{"Моя анкета", "/my"}}, {home}}}, nil
 	}
 	m := Message{Text: "Напоминания отключены."}
@@ -90,6 +90,11 @@ func (b *Bot) settings(id int64, now time.Time) (Message, error) {
 		m.row(Button{"Отключить напоминания", "/mute"})
 	} else {
 		m.row(Button{"Включить напоминания", "/remind"})
+	}
+	if r != nil && r.Attendance == domain.Unsure {
+		m.Text += "\n\nЕсли вы пока не решили, за месяц до свадьбы один раз попросим уточнить планы."
+		m.row(Button{"Изменить решение", "/edit_attendance"}, home)
+		return m, nil
 	}
 	m.Text += "\n\nДля подписчиков — напоминания за месяц, за сутки и в день свадьбы в 10:00 по Сургуту."
 	if r == nil {

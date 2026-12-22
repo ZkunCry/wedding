@@ -17,7 +17,7 @@ type Guest struct {
 
 type Alert struct {
 	ReplyID, StaffID int64
-	Name             string
+	Name, Attendance string
 }
 
 type Visits interface {
@@ -55,6 +55,9 @@ func (b *Bot) SendAlerts(ctx context.Context, sender Messenger) error {
 	var failed error
 	for _, a := range alerts {
 		text := fmt.Sprintf("Отказ от участия\n%s больше не сможет прийти на свадьбу.\nАнкета /guest_%d", a.Name, a.ReplyID)
+		if a.Attendance != domain.Declined {
+			text = fmt.Sprintf("Изменение участия\n%s — %s\nАнкета /guest_%d", a.Name, a.Attendance, a.ReplyID)
+		}
 		m := Message{Text: text}
 		m.row(Button{"Открыть анкету", fmt.Sprintf("/guest_%d", a.ReplyID)}, Button{"Статистика", "/stats"})
 		if err := sender.Send(ctx, a.StaffID, m); err != nil {
@@ -96,7 +99,8 @@ func (b *Bot) Remind(ctx context.Context, now time.Time, sender Messenger) error
 			continue
 		}
 		guest, linked := byChat[id]
-		if linked && (guest.Confirmation == "no" || guest.Attendance != domain.Attending) {
+		unsure := linked && guest.Attendance == domain.Unsure
+		if linked && (guest.Confirmation == "no" || guest.Attendance == domain.Declined || unsure && guest.Asked) {
 			continue
 		}
 		ask := linked && guest.Confirmation == "" && (!guest.Asked || week && !c.WeekSent)
@@ -115,7 +119,10 @@ func (b *Bot) Remind(ctx context.Context, now time.Time, sender Messenger) error
 			title = "Свадьба уже скоро! Мы ещё не получили ваше подтверждение."
 		}
 		msg := Message{Text: title + "\n\n" + b.info}
-		if ask {
+		if unsure {
+			msg.Text = "Вы пока не решили, сможете ли прийти на нашу свадьбу. Подскажите, пожалуйста, изменились ли ваши планы?" + "\n\n" + b.info
+			msg.row(Button{"Изменить решение", "/edit_attendance"}, Button{"Моя анкета", "/my"})
+		} else if ask {
 			msg.VisitID = guest.ID
 			msg.Text += "\n\nВаша анкета\n" + showReply(&guest.Reply) + "\n\nВы подтверждаете свой визит?"
 		} else if linkReminder {
@@ -140,7 +147,11 @@ func (b *Bot) Remind(ctx context.Context, now time.Time, sender Messenger) error
 		if morning {
 			c.Notified, c.Subscribed = true, false
 		}
-		if err := b.store.SaveReminder(id, c, msg.VisitID); err != nil {
+		askedID := msg.VisitID
+		if unsure {
+			askedID = guest.ID
+		}
+		if err := b.store.SaveReminder(id, c, askedID); err != nil {
 			return err
 		}
 		b.chats[id] = c

@@ -234,3 +234,80 @@ func TestStatsAndOwnership(t *testing.T) {
 		t.Fatal("missing confirmation")
 	}
 }
+
+func TestUndecidedAndChangedPlans(t *testing.T) {
+	db, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Now()
+	start := now.AddDate(0, 2, 0)
+	month := start.AddDate(0, -1, 0)
+	if err = db.SetAdmin(1); err != nil {
+		t.Fatal(err)
+	}
+	invite, err := db.Invite("Организатор", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.Redeem(2, invite, now); err != nil || !ok {
+		t.Fatal(err)
+	}
+	bot, err := usecase.NewBot(db, start, "Свадьба", "TestBot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle := func(id, seq int64, cmd string, at time.Time) usecase.Message {
+		t.Helper()
+		m, err := bot.Handle(id, seq, cmd, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	for chat, answer := range map[int64]string{7: domain.Unsure, 8: domain.Declined} {
+		links, err := db.Save(domain.Reply{Name: "Ирина", Attendance: answer, Drinks: []string{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(handle(chat, 1, "/start claim_"+links.Telegram, now).Text, "привязана") {
+			t.Fatal("claim failed")
+		}
+	}
+	d := &delivery{}
+	remind := func(at time.Time, want int) {
+		t.Helper()
+		if err := bot.Remind(t.Context(), at, d); err != nil || len(d.ids) != want {
+			t.Fatal(err, d.ids)
+		}
+	}
+	remind(month.Add(-time.Minute), 0)
+	remind(month, 1)
+	if d.ids[0] != 7 || d.messages[0].VisitID != 0 || d.messages[0].Buttons[0][0].Action != "/edit_attendance" {
+		t.Fatal(d)
+	}
+	bot, err = usecase.NewBot(db, start, "Свадьба", "TestBot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remind(start.AddDate(0, 0, -7), 1)
+	remind(start.Add(-time.Hour), 1)
+	for i, cmd := range []string{"/edit_attendance", domain.Attending, "Да", "Вино", "Готово", "Нет", "Пропустить"} {
+		handle(7, int64(i+2), cmd, start.Add(-time.Hour))
+	}
+	if err := bot.SendAlerts(t.Context(), d); err != nil || len(d.ids) != 3 {
+		t.Fatal(err, d.ids)
+	}
+	for i, id := range d.ids[1:] {
+		if (id != 1 && id != 2) || !strings.Contains(d.messages[i+1].Text, domain.Attending) {
+			t.Fatal(d)
+		}
+	}
+	stats := handle(1, 151, "/stats", start.Add(-time.Hour)).Text
+	for _, part := range []string{"Актуальных анкет: 2", "Ожидаем гостей: 1", "Вино: 1", "Пока не решили: 0"} {
+		if !strings.Contains(stats, part) {
+			t.Fatal(stats)
+		}
+	}
+}

@@ -23,7 +23,7 @@ func replyToken() (string, []byte) {
 func (s *Store) ReplyLink(id int64, now time.Time) (string, error) {
 	token, digest := replyToken()
 	res, err := s.db.Exec(`UPDATE replies SET link_hash=?,link_expires=?
- WHERE id=? AND chat_id IS NULL AND answers->>'attendance'=?`, digest, now.Add(linkTTL).Unix(), id, domain.Attending)
+ WHERE id=? AND chat_id IS NULL AND archived=0`, digest, now.Add(linkTTL).Unix(), id)
 	if err != nil {
 		return "", err
 	}
@@ -41,7 +41,7 @@ func (s *Store) Claim(id int64, token string, now time.Time, c usecase.Chat) (bo
 	}
 	defer tx.Rollback()
 	digest := sha256.Sum256([]byte(token))
-	res, err := tx.Exec(`UPDATE replies SET chat_id=?,link_hash=NULL,link_expires=NULL,decline_hash=NULL
+	res, err := tx.Exec(`UPDATE replies SET chat_id=?,link_hash=NULL,link_expires=NULL,edit_hash=NULL,decline_hash=NULL
  WHERE link_hash=? AND link_expires>? AND chat_id IS NULL
  AND NOT EXISTS(SELECT 1 FROM current_replies WHERE chat_id=?)`, id, digest[:], now.Unix(), id)
 	if err != nil {
@@ -111,16 +111,49 @@ func (s *Store) Confirm(chatID, replyID int64, decision string) (bool, error) {
 		return false, err
 	}
 	if decision == "no" {
-		if err = queueRefusal(tx, replyID); err != nil {
+		if err = queueChange(tx, replyID); err != nil {
 			return false, err
 		}
 	}
 	return true, tx.Commit()
 }
 
-func queueRefusal(tx *sql.Tx, replyID int64) error {
+func queueChange(tx *sql.Tx, replyID int64) error {
 	_, err := tx.Exec("INSERT OR IGNORE INTO visit_alerts(reply_id,staff_id) SELECT ?,chat_id FROM staff", replyID)
 	return err
+}
+
+func (s *Store) UpdateWeb(token string, r domain.Reply) (usecase.ReplyLinks, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return usecase.ReplyLinks{}, err
+	}
+	defer tx.Rollback()
+	digest := sha256.Sum256([]byte(token))
+	var id int64
+	var previous, decision string
+	err = tx.QueryRow(`SELECT id,answers->>'name',answers->>'attendance',decision FROM replies WHERE edit_hash=? AND chat_id IS NULL AND archived=0`, digest[:]).Scan(&id, &r.Name, &previous, &decision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return usecase.ReplyLinks{}, usecase.ErrExpired
+	}
+	if err != nil {
+		return usecase.ReplyLinks{}, err
+	}
+	if !r.Valid() {
+		return usecase.ReplyLinks{}, usecase.ErrInvalid
+	}
+	data, err := json.Marshal(r)
+	if err != nil {
+		return usecase.ReplyLinks{}, err
+	}
+	if err = replaceAnswer(tx, id, previous, decision, r.Attendance, string(data)); err != nil {
+		return usecase.ReplyLinks{}, err
+	}
+	telegram, hash := replyToken()
+	if _, err = tx.Exec("UPDATE replies SET link_hash=?,link_expires=?,decline_hash=NULL WHERE id=?", hash, time.Now().Add(linkTTL).Unix(), id); err != nil {
+		return usecase.ReplyLinks{}, err
+	}
+	return usecase.ReplyLinks{Edit: token, Telegram: telegram}, tx.Commit()
 }
 
 func (s *Store) DeclineWeb(token string) (bool, error) {
@@ -133,7 +166,7 @@ func (s *Store) DeclineWeb(token string) (bool, error) {
 	var id int64
 	err = tx.QueryRow(`UPDATE replies SET decision='no', asked=0,
  answers=json_object('name',answers->>'name','attendance',?,'drinks',json('[]'),'wishes',''),
- decline_hash=NULL,link_hash=NULL,link_expires=NULL
+ edit_hash=NULL,decline_hash=NULL,link_hash=NULL,link_expires=NULL
  WHERE decline_hash=? AND chat_id IS NULL AND decision!='no' RETURNING id`, domain.Declined, digest[:]).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -141,15 +174,15 @@ func (s *Store) DeclineWeb(token string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if err = queueRefusal(tx, id); err != nil {
+	if err = queueChange(tx, id); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
 }
 
 func (s *Store) PendingAlerts() ([]usecase.Alert, error) {
-	rows, err := s.db.Query(`SELECT a.reply_id,a.staff_id,r.answers->>'name'
- FROM visit_alerts a JOIN replies r ON r.id=a.reply_id JOIN staff s ON s.chat_id=a.staff_id`)
+	rows, err := s.db.Query(`SELECT a.reply_id,a.staff_id,r.answers->>'name',CASE WHEN r.decision='no' THEN ? ELSE r.answers->>'attendance' END
+ FROM visit_alerts a JOIN replies r ON r.id=a.reply_id JOIN staff s ON s.chat_id=a.staff_id`, domain.Declined)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +190,7 @@ func (s *Store) PendingAlerts() ([]usecase.Alert, error) {
 	var list []usecase.Alert
 	for rows.Next() {
 		var a usecase.Alert
-		if err := rows.Scan(&a.ReplyID, &a.StaffID, &a.Name); err != nil {
+		if err := rows.Scan(&a.ReplyID, &a.StaffID, &a.Name, &a.Attendance); err != nil {
 			return nil, err
 		}
 		list = append(list, a)
@@ -166,6 +199,6 @@ func (s *Store) PendingAlerts() ([]usecase.Alert, error) {
 }
 
 func (s *Store) AlertSent(a usecase.Alert) error {
-	_, err := s.db.Exec("DELETE FROM visit_alerts WHERE reply_id=? AND staff_id=?", a.ReplyID, a.StaffID)
+	_, err := s.db.Exec("DELETE FROM visit_alerts WHERE reply_id=? AND staff_id=? AND reply_id IN (SELECT id FROM replies WHERE CASE WHEN decision='no' THEN ? ELSE answers->>'attendance' END=?)", a.ReplyID, a.StaffID, domain.Declined, a.Attendance)
 	return err
 }

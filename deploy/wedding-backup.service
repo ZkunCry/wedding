@@ -1,0 +1,17 @@
+[Unit]
+Description=Back up and verify wedding SQLite database
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/wedding/backup.py
+TimeoutStartSec=120
+StateDirectory=wedding-backups
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH

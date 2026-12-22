@@ -11,11 +11,12 @@ import (
 var ErrInvalid = errors.New("invalid RSVP")
 
 type ReplyLinks struct {
-	Telegram, Decline string
+	Telegram, Decline, Edit string
 }
 
 type Replies interface {
 	Save(domain.Reply) (ReplyLinks, error)
+	UpdateWeb(string, domain.Reply) (ReplyLinks, error)
 	DeclineWeb(string) (bool, error)
 }
 
@@ -37,4 +38,16 @@ func (r Registration) Decline(token string, now time.Time) (bool, error) {
 		return false, nil
 	}
 	return r.Replies.DeclineWeb(token)
+}
+
+var ErrExpired = errors.New("invalid or expired edit link")
+
+func (r Registration) Update(token string, reply domain.Reply, now time.Time) (ReplyLinks, error) {
+	if token == "" || len(token) > 64 || !now.Before(r.Start) {
+		return ReplyLinks{}, ErrExpired
+	}
+	if reply.Name != "" {
+		return ReplyLinks{}, ErrInvalid
+	}
+	return r.Replies.UpdateWeb(token, reply)
 }

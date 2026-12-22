@@ -1,7 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { attendanceOptions, yesNoOptions, drinkOptions, noAlcohol } from './choices'
-import { calendarFile } from './wedding'
+import { calendarFile, start } from './wedding'
 
+const decisionDate = new Date(start)
+decisionDate.setUTCMonth(decisionDate.getUTCMonth() - 1)
 const calendarUrl = 'data:text/calendar;charset=utf-8,' + encodeURIComponent(calendarFile)
 
 function Choices({ name, label, options, multiple = false, onChange }) {
@@ -46,9 +48,9 @@ function Allergies() {
   )
 }
 
-function DeclineLink({ token }) {
+function EditLink({ token }) {
   const [copy, setCopy] = useState('idle')
-  const link = `${location.origin}/#decline=${token}`
+  const link = `${location.origin}/#edit=${token}`
 
   async function copyLink() {
     try {
@@ -61,9 +63,9 @@ function DeclineLink({ token }) {
 
   return (
     <div className="space-y-2 border-t border-wine/20 pt-4 text-[15px]">
-      <p>Если планы изменятся, по личной ссылке можно отказаться от визита до начала свадьбы. Сохраните её у себя и никому не пересылайте. После привязки к Telegram отказ доступен в боте в разделе «Моя анкета».</p>
+      <p>Сохраните личную ссылку, чтобы изменить решение до начала свадьбы. Никому её не пересылайте. После привязки к Telegram изменить ответ можно будет только в боте в разделе «Моя анкета».</p>
       <button type="button" className="py-2 font-semibold text-wine underline underline-offset-4" onClick={copyLink}>
-        {copy === 'copied' ? 'Личная ссылка скопирована' : 'Скопировать ссылку для отказа'}
+        {copy === 'copied' ? 'Личная ссылка скопирована' : 'Сохранить ссылку для изменения ответа'}
       </button>
       {copy === 'manual' && (
         <label className="block">Скопируйте ссылку вручную
@@ -132,25 +134,56 @@ function DeclineVisit() {
   )
 }
 
-function GuestForm({ guest, bot }) {
+function EditVisit({ bot }) {
+  const [token, setToken] = useState('')
+  useEffect(() => {
+    function openLink() {
+      const value = new URLSearchParams(location.hash.slice(1)).get('edit')
+      if (!value) return
+      history.replaceState(null, '', location.pathname + location.search)
+      setToken(value)
+    }
+    openLink()
+    window.addEventListener('hashchange', openLink)
+    return () => window.removeEventListener('hashchange', openLink)
+  }, [])
+
+  return token && <GuestForm key={token} editToken={token} bot={bot} onClose={() => setToken('')} />
+}
+
+function replyMessage(attending, unsure) {
+  if (attending) return 'Спасибо! Будем рады видеть вас на свадьбе.'
+  if (!unsure) return 'Спасибо, что сообщили! Нам будет вас не хватать. Если планы изменятся, мы будем очень рады вас видеть! 🤍'
+  return Date.now() < decisionDate.getTime()
+    ? 'Спасибо за ответ! Мы понимаем, что планы могут измениться. Будем благодарны, если вы сообщите нам о своём решении до 10 июня 2027 года.'
+    : 'Спасибо за ответ! Пожалуйста, сообщите нам, когда определитесь.'
+}
+
+function GuestForm({ guest, bot, editToken, onClose }) {
   const dialog = useRef(null)
   const titleId = useId()
-  const [attending, setAttending] = useState(false)
+  const [attendance, setAttendance] = useState('')
+  const attending = attendance === attendanceOptions[0]
+  const unsure = attendance === attendanceOptions[2]
+  useEffect(() => {
+    if (editToken) dialog.current.showModal()
+  }, [editToken])
   const [telegramStart, setTelegramStart] = useState('')
-  const [declineToken, setDeclineToken] = useState('')
+  const [personalLink, setPersonalLink] = useState('')
   const [status, setStatus] = useState('idle')
 
   async function submit(event) {
     event.preventDefault()
     const fields = new FormData(event.currentTarget)
-    const name = fields.get('name').trim()
-    if (!name || status === 'saving') return
+    const name = fields.get('name')?.trim()
+    if ((!editToken && !name) || status === 'saving') return
     setStatus('saving')
     try {
       const response = await fetch('/api/rsvp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          editToken,
           name,
           attendance: fields.get('attendance'),
           transfer: fields.get('transfer'),
@@ -159,11 +192,13 @@ function GuestForm({ guest, bot }) {
           wishes: fields.get('wishes')?.trim() ?? '',
         }),
       })
-      if (response.status !== 201) throw new Error()
-      const { saved, telegramStart, declineToken } = await response.json()
+      if (response.status === 410) return setStatus('invalid')
+      if (response.status !== (editToken ? 200 : 201)) throw new Error()
+      const { saved, telegramStart, editToken: link } = await response.json()
       if (!saved) throw new Error()
       setTelegramStart(telegramStart)
-      setDeclineToken(declineToken)
+      setPersonalLink(link)
+      dialog.current.scrollTop = 0
       setStatus('saved')
     } catch {
       setStatus('error')
@@ -172,46 +207,54 @@ function GuestForm({ guest, bot }) {
 
   return (
     <>
-      <button type="button" className="guest-link wrap-anywhere" onClick={() => dialog.current.showModal()}>
+      {!editToken && <button type="button" className="guest-link wrap-anywhere" onClick={() => dialog.current.showModal()}>
         <span>{guest ? `Опрос для гостя: ${guest}` : 'Заполнить анкету гостя'}</span>
-      </button>
-      <dialog ref={dialog} aria-labelledby={titleId}
+      </button>}
+      <dialog ref={dialog} onCancel={onClose} aria-labelledby={titleId}
         className="fixed inset-0 mx-auto mt-auto max-h-[92dvh] w-full max-w-[500px] overscroll-contain rounded-t-[28px] bg-white p-5 text-left font-[Arial,sans-serif] text-black shadow-xl backdrop:bg-black/35 sm:my-auto sm:rounded-[28px]">
         <div className="mx-auto -mt-2 mb-5 h-1 w-9 rounded-full bg-gray-200 sm:hidden" />
         <div className="mb-3 flex items-center justify-between gap-2">
           <h3 id={titleId} className="text-[22px] font-semibold wrap-anywhere">
-            Анкета гостя{guest && `: ${guest}`}
+            {editToken ? 'Изменить решение' : 'Анкета гостя'}{guest && `: ${guest}`}
           </h3>
-          <button type="button" aria-label="Закрыть" onClick={() => dialog.current.close()}
+          <button type="button" aria-label="Закрыть" onClick={onClose ?? (() => dialog.current.close())}
             className="grid size-9 shrink-0 place-items-center rounded-full text-2xl text-gray-500 shadow-lg">×</button>
         </div>
-        {status === 'saved' ? (
+        {status === 'invalid' ? (
+          <p role="alert">Ссылка недействительна или срок изменения ответа истёк. Если вы привязали анкету к Telegram, откройте «Моя анкета» в боте. В остальных случаях свяжитесь с молодожёнами.</p>
+        ) : status === 'saved' ? (
           <div className="space-y-5">
-            <p role="status">Спасибо! Мы получили ваш ответ.</p>
-            {attending && bot && telegramStart && (
+            <p role="status">{replyMessage(attending, unsure)}</p>
+            {personalLink && <EditLink token={personalLink} />}
+            {bot && telegramStart && (
               <>
-                <p>По желанию откройте бота и нажмите «Запустить». Там можно изменить ответы, подтвердить визит и получить напоминания за сутки и утром в день свадьбы. Личная ссылка действует 24 часа.</p>
-                <a className="action" href={`${bot}?start=${telegramStart}`} target="_blank" rel="noreferrer">Напомнить в Telegram</a>
+                <p>Откройте бота и нажмите «Запустить». Ссылка для привязки действует 24 часа. {attending
+                  ? 'Бот напомнит о свадьбе и попросит подтвердить визит.'
+                  : unsure ? 'Бот один раз напомнит об ответе в последний месяц перед свадьбой.' : 'При отказе напоминания не придут.'}</p>
+                <a className="action" href={`${bot}?start=${telegramStart}`} target="_blank" rel="noreferrer">Привязать анкету к Telegram</a>
               </>
             )}
             {attending && <a className="action" download="wedding.ics" href={calendarUrl}>Добавить в календарь</a>}
-            {declineToken && <DeclineLink token={declineToken} />}
             <button type="button" className="underline underline-offset-4" onClick={() => {
-              setAttending(false)
+              if (editToken) return onClose()
+              setAttendance('')
               setStatus('idle')
             }}>
-              Заполнить ещё одну анкету
+              {editToken ? 'Готово' : 'Заполнить ещё одну анкету'}
             </button>
           </div>
         ) : (
           <form onSubmit={submit} className="space-y-4">
-            <label className="block font-semibold">
+            {!editToken && <label className="block font-semibold">
               Имя и фамилия
               <input required name="name" autoComplete="name" maxLength={100} pattern=".*\S.*" defaultValue={guest}
                 className="mt-2 block h-11 w-full rounded-lg border border-gray-300 px-3 font-normal" />
-            </label>
+            </label>}
             <Choices name="attendance" label="Придёте ли вы на праздник?" options={attendanceOptions}
-              onChange={event => setAttending(event.target.value === attendanceOptions[0])} />
+              onChange={event => setAttendance(event.target.value)} />
+            <p className="text-sm text-wine">{editToken
+              ? 'Ваше имя сохранится. Новый ответ заменит предыдущий. Если вы не придёте или пока не уверены, дополнительные ответы будут удалены.'
+              : 'Если планы изменятся, вы сможете изменить решение по личной ссылке до начала свадьбы.'}</p>
             {attending && (
               <>
                 <Choices name="transfer" label="Понадобится ли вам трансфер?" options={yesNoOptions} />
@@ -227,7 +270,7 @@ function GuestForm({ guest, bot }) {
             )}
             {status === 'error' && <p role="alert" className="text-wine">Не удалось сохранить ответ. Попробуйте ещё раз.</p>}
             <button disabled={status === 'saving'} className="action mt-6 w-full font-sans disabled:opacity-60">
-              {status === 'saving' ? 'Сохраняем…' : 'Сохранить'}
+              {status === 'saving' ? 'Сохраняем…' : editToken ? 'Сохранить изменения' : 'Сохранить'}
             </button>
           </form>
         )}
@@ -252,6 +295,7 @@ export function GuestSurvey({ guests }) {
     <section>
       <h2>Для нас важно знать</h2>
       <DeclineVisit />
+      <EditVisit bot={bot} />
       <div className="flex w-full flex-col items-center gap-6">
         <p>Пожалуйста, ответьте на несколько вопросов, чтобы подтвердить своё присутствие. Ваш ответ очень поможет нам в подготовке к свадьбе.</p>
         <div className="flex max-w-full flex-col">

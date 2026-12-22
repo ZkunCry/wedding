@@ -21,7 +21,7 @@ func (b *Bot) stats() (string, error) {
 			continue
 		}
 		switch g.Attendance {
-		case "Пока не знаю":
+		case domain.Unsure:
 			unsure++
 			continue
 		case domain.Attending:

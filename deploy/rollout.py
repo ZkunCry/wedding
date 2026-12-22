@@ -1,4 +1,5 @@
 """Restricted SSH entry point. Read deployment metadata and a short-lived GHCR token on stdin."""
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -61,8 +62,8 @@ def pull(sha, digest, actor, token):
 
 
 def snapshot():
-    with sqlite3.connect(f"file:{DATABASE}?mode=ro", uri=True) as db:
-        with sqlite3.connect(STATE / "pending.db") as backup:
+    with closing(sqlite3.connect(DATABASE.as_uri() + "?mode=ro", uri=True)) as db:
+        with closing(sqlite3.connect(STATE / "pending.db")) as backup:
             db.backup(backup)
             if backup.execute("PRAGMA integrity_check").fetchone() != ("ok",):
                 raise ValueError("Database backup failed")

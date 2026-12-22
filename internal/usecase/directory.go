@@ -151,7 +151,7 @@ func (b *Bot) command(id int64, text string, now time.Time) (Message, bool, erro
 			return b.askDelete(id, number, pageNumber(page), r, now), true, nil
 		}
 		m := Message{Text: fmt.Sprintf("Анкета №%d\n\n%s", number, showReply(r))}
-		if r != nil && !r.Linked && r.Attendance == domain.Attending && role == "admin" {
+		if r != nil && !r.Linked && role == "admin" {
 			m.Text += "\n\nАнкета пока не привязана к Telegram. Создайте личную ссылку и передайте её гостю. Новая ссылка отменит предыдущую."
 			m.row(Button{"Создать ссылку для гостя", fmt.Sprintf("/link_%d", number)})
 		}
@@ -259,7 +259,7 @@ func (b *Bot) guestPage(page int) (Message, error) {
 			status = "Подтверждено"
 		case r.Attendance == domain.Declined:
 			status = "Не придёт"
-		case r.Attendance == "Пока не знаю":
+		case r.Attendance == domain.Unsure:
 			status = "Под вопросом"
 		case r.Attendance == domain.Attending:
 			status = "Придёт"

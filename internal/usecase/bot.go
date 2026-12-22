@@ -92,7 +92,7 @@ func (b *Bot) Handle(id, updateID int64, text string, now time.Time) (Message, e
 		c.Subscribed = !c.Notified
 		c.Step, c.EditField, c.Draft = "", "", domain.Reply{}
 		c.UpdateID = updateID
-		c.Last = Message{Text: "Анкета привязана к этому чату. " + b.reminderStatus(now), Buttons: [][]Button{{{"Моя анкета", "/my"}, home}}}
+		c.Last = Message{Text: "Анкета привязана к этому чату. Изменить решение можно в разделе «Моя анкета». Если вы пока не решили, напомним за месяц. При отказе напоминаний не будет.", Buttons: [][]Button{{{"Моя анкета", "/my"}, home}}}
 		saved, err := b.store.Claim(id, token, now, c)
 		if err != nil {
 			return Message{}, err
@@ -120,7 +120,7 @@ func (b *Bot) Handle(id, updateID int64, text string, now time.Time) (Message, e
 		submitted = &answered
 		edited = c.EditField
 		if edited == "" || edited == "joining" || edited == "attendance" && c.Draft.Attendance != domain.Attending {
-			c.Subscribed = c.Draft.Attendance == domain.Attending && !c.Notified
+			c.Subscribed = c.Draft.Attendance != domain.Declined && !c.Notified
 		}
 		c.Step, c.EditField, c.Draft = "", "", domain.Reply{}
 		answer.Text = "Спасибо! Ваш ответ сохранён."
@@ -129,8 +129,22 @@ func (b *Bot) Handle(id, updateID int64, text string, now time.Time) (Message, e
 			answer.row(Button{"Изменить ещё один ответ", "/edit"})
 		}
 		answer.row(Button{"Моя анкета", "/my"}, Button{"Напоминания", "/settings"})
-		if c.Subscribed && edited == "" {
-			answer.Text += " " + b.reminderStatus(now)
+		switch answered.Attendance {
+		case domain.Unsure:
+			if now.Before(b.start.AddDate(0, -1, 0)) {
+				answer.Text += " Будем благодарны, если вы сообщите нам о своём решении до 10 июня 2027 года."
+			} else {
+				answer.Text += " Сообщите нам, пожалуйста, когда определитесь."
+			}
+			if c.Subscribed && now.Before(b.start.AddDate(0, -1, 0)) {
+				answer.Text += " За месяц до свадьбы один раз напомним об ответе."
+			}
+		case domain.Declined:
+			answer.Text += " Нам будет вас не хватать. Если планы изменятся, будем очень рады вас видеть! 🤍"
+		case domain.Attending:
+			if c.Subscribed && edited == "" {
+				answer.Text += " " + b.reminderStatus(now)
+			}
 		}
 	}
 	c.UpdateID = updateID

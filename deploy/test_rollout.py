@@ -1,5 +1,7 @@
+from contextlib import closing
 import io
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch, call
@@ -12,6 +14,22 @@ class DeploymentTests(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
+
+    def test_snapshot_replaces_previous_copy_and_restores(self):
+        source = self.root / "wedding.db"
+        snapshot = self.root / "before-deploy.db"
+        with patch.object(deploy, "STATE", self.root), patch.object(deploy, "DATABASE", source), \
+                closing(sqlite3.connect(source)) as live:
+            live.execute("CREATE TABLE replies(id INTEGER PRIMARY KEY)")
+            for count in (1, 2):
+                live.execute("INSERT INTO replies DEFAULT VALUES")
+                live.commit()
+                deploy.snapshot()
+                self.assertFalse((self.root / "pending.db").exists())
+                with closing(sqlite3.connect(snapshot)) as saved, closing(sqlite3.connect(":memory:")) as restored:
+                    saved.backup(restored)
+                    self.assertEqual(restored.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+                    self.assertEqual(restored.execute("SELECT COUNT(*) FROM replies").fetchone(), (count,))
 
     def test_restricted_request(self):
         sha = "a"*40

@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily wedding backup at 03:00 Surgut time
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 Asia/Yekaterinburg
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

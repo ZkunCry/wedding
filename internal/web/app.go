@@ -41,6 +41,7 @@ func NewWithBot(reg usecase.Registration, username func() string) *fiber.App {
 		var input struct {
 			domain.Reply
 			Wishes       *string `json:"wishes"`
+			EditToken    *string `json:"editToken"`
 			DeclineToken *string `json:"declineToken"`
 		}
 		c.Set("Cache-Control", "no-store")
@@ -48,7 +49,7 @@ func NewWithBot(reg usecase.Registration, username func() string) *fiber.App {
 			return fiber.ErrBadRequest
 		}
 		if input.DeclineToken != nil {
-			if input.Wishes != nil || input.Name != "" || input.Attendance != "" {
+			if input.EditToken != nil || input.Wishes != nil || input.Name != "" || input.Attendance != "" {
 				return fiber.ErrBadRequest
 			}
 			changed, err := reg.Decline(*input.DeclineToken, time.Now())
@@ -64,7 +65,17 @@ func NewWithBot(reg usecase.Registration, username func() string) *fiber.App {
 			return fiber.ErrBadRequest
 		}
 		input.Reply.Wishes = *input.Wishes
-		links, err := reg.Submit(input.Reply)
+		var links usecase.ReplyLinks
+		status := fiber.StatusCreated
+		if input.EditToken != nil {
+			status = fiber.StatusOK
+			links, err = reg.Update(*input.EditToken, input.Reply, time.Now())
+		} else {
+			links, err = reg.Submit(input.Reply)
+		}
+		if errors.Is(err, usecase.ErrExpired) {
+			return fiber.ErrGone
+		}
 		if err != nil {
 			if errors.Is(err, usecase.ErrInvalid) {
 				return fiber.ErrBadRequest
@@ -78,7 +89,10 @@ func NewWithBot(reg usecase.Registration, username func() string) *fiber.App {
 		if links.Decline != "" && time.Now().Before(reg.Start) {
 			result["declineToken"] = links.Decline
 		}
-		return c.Status(201).JSON(result)
+		if links.Edit != "" && time.Now().Before(reg.Start) {
+			result["editToken"] = links.Edit
+		}
+		return c.Status(status).JSON(result)
 	})
 	app.Use(static.New("dist"))
 	return app

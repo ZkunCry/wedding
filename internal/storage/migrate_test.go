@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"wedding/internal/domain"
 	"wedding/internal/usecase"
 )
 
@@ -60,5 +61,39 @@ func TestUpgradeExistingDatabase(t *testing.T) {
 	}
 	if ok, err := s.Claim(8, token, now.Add(24*time.Hour), usecase.Chat{}); err != nil || ok {
 		t.Fatal("expired link accepted", err)
+	}
+}
+
+func TestUpgradeKeepsPreviousDeclineLinks(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	links, err := db.Save(domain.Reply{Name: "Ирина", Attendance: domain.Unsure, Drinks: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.db.Exec("DROP INDEX reply_edit; ALTER TABLE replies DROP COLUMN edit_hash"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.UpdateWeb(links.Decline, domain.Reply{Attendance: domain.Declined, Drinks: []string{}}); err != usecase.ErrExpired {
+		t.Fatal("old link gained edit rights", err)
+	}
+	if ok, err := db.DeclineWeb(links.Decline); err != nil || !ok {
+		t.Fatal("old link stopped working", err)
+	}
+	guests, err := db.CurrentGuests()
+	if err != nil || len(guests) != 1 || guests[0].Name != "Ирина" || guests[0].Attendance != domain.Declined {
+		t.Fatal(guests, err)
 	}
 }

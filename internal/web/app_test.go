@@ -94,6 +94,9 @@ func (r *replies) Save(v domain.Reply) (usecase.ReplyLinks, error) {
 	*r = append(*r, v)
 	return usecase.ReplyLinks{Telegram: "example"}, nil
 }
+func (r *replies) UpdateWeb(string, domain.Reply) (usecase.ReplyLinks, error) {
+	return usecase.ReplyLinks{}, usecase.ErrExpired
+}
 func (r *replies) DeclineWeb(string) (bool, error) { return false, nil }
 
 func TestPrivacy(t *testing.T) {
@@ -169,4 +172,74 @@ func TestWebRSVP(t *testing.T) {
 	if len(saved) != 3 || saved[0].Name != "Ирина" {
 		t.Fatalf("saved %+v", saved)
 	}
+}
+
+func TestEditPersonalLink(t *testing.T) {
+	db, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	reg := usecase.Registration{Replies: db, Start: time.Now().Add(time.Hour)}
+	if err = db.SetAdmin(1); err != nil {
+		t.Fatal(err)
+	}
+	app := web.New(reg, "TestBot")
+	type result struct{ EditToken, TelegramStart string }
+	post := func(body string, status int) result {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/api/rsvp", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		res, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != status {
+			t.Fatalf("got %d want %d", res.StatusCode, status)
+		}
+		var out result
+		if status < 300 {
+			if err := json.NewDecoder(res.Body).Decode(&out); err != nil || out.EditToken == "" || !strings.HasPrefix(out.TelegramStart, "claim_") {
+				t.Fatal("missing links", err)
+			}
+		}
+		return out
+	}
+	first := post(`{"name":"Ирина","attendance":"К сожалению, не смогу","drinks":[],"wishes":""}`, 201)
+	prefix := `{"editToken":"` + first.EditToken + `",`
+	unsure := `"attendance":"Пока не знаю","drinks":[],"wishes":""}`
+	post(prefix+`"name":"Чужое имя",`+unsure, 400)
+	post(prefix+`"attendance":"Да, приду","drinks":[],"wishes":""}`, 400)
+	post(`{"editToken":"invalid",`+unsure, 410)
+	post(prefix+unsure, 200)
+	pending, err := db.PendingAlerts()
+	if err != nil || len(pending) != 1 || pending[0].Attendance != domain.Unsure {
+		t.Fatal(pending, err)
+	}
+	last := post(prefix+`"attendance":"Да, приду","transfer":"Да","drinks":["Вино"],"wishes":""}`, 200)
+	if err = db.AlertSent(pending[0]); err != nil {
+		t.Fatal(err)
+	}
+	pending, err = db.PendingAlerts()
+	if err != nil || len(pending) != 1 || pending[0].Attendance != domain.Attending {
+		t.Fatal(pending, err)
+	}
+	if last.EditToken != first.EditToken {
+		t.Fatal("lost edit access")
+	}
+	rows, err := db.CurrentGuests()
+	if err != nil || len(rows) != 1 || rows[0].Name != "Ирина" || rows[0].ID != 1 || rows[0].Attendance != domain.Attending {
+		t.Fatal(rows, err)
+	}
+	if _, err := reg.Update(first.EditToken, domain.Reply{}, reg.Start); err != usecase.ErrExpired {
+		t.Fatal(err)
+	}
+	for _, link := range []result{first, last} {
+		ok, err := db.Claim(7, strings.TrimPrefix(link.TelegramStart, "claim_"), time.Now(), usecase.Chat{})
+		if err != nil || ok != (link == last) {
+			t.Fatal(ok, err)
+		}
+	}
+	post(prefix+unsure, 410)
 }

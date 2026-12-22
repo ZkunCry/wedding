@@ -94,6 +94,15 @@ func initialize(db *sql.DB, dir string) error {
 			return err
 		}
 	}
+	var editable bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('replies') WHERE name='edit_hash')").Scan(&editable); err != nil {
+		return err
+	}
+	if !editable {
+		if _, err = tx.Exec("ALTER TABLE replies ADD COLUMN edit_hash BLOB; CREATE UNIQUE INDEX reply_edit ON replies(edit_hash)"); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
