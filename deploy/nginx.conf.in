@@ -34,7 +34,7 @@ server {
         limit_req_status 429;
         proxy_pass http://127.0.0.1:18427;
     }
-    location ~ ^/(|api/telegram|index\.html|assets/[a-zA-Z0-9_-]+\.(css|js)|[a-zA-Z0-9_-]+\.(ttf|webp|otf))$ {
+    location ~ ^/(|api/telegram|index\.html|invitation\.jpg|assets/[a-zA-Z0-9_-]+\.(css|js)|[a-zA-Z0-9_-]+\.(ttf|webp|otf))$ {
         limit_except GET { deny all; }
         proxy_pass http://127.0.0.1:18427;
     }
